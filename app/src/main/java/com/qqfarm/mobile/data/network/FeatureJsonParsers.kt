@@ -1468,18 +1468,18 @@ object FeatureJsonParsers {
     private fun parseMapleMarketQuote(obj: JSONObject?): MapleMarketQuote? {
         if (obj == null) return null
         val basePrice = obj.optLongFlex("basePrice")
-        val boost = obj.optLongFlex("boost")
-        val unitPrice = obj.optLongFlex("unitPrice", basePrice + boost)
+        val boost = obj.optLongFlex("boost", obj.optLongFlex("bonusPrice"))
+        val unitPrice = obj.optLongFlex("unitPrice", obj.optLongFlex("price", basePrice + boost))
         return MapleMarketQuote(
             basePrice = basePrice,
             boost = boost,
             unitPrice = unitPrice,
             priceRateBp = obj.optIntFlex("priceRateBp"),
-            complete = obj.optBoolFlex("complete", basePrice > 0L && boost > 0L),
+            complete = obj.optBoolFlex("complete", obj.optBoolFlex("priceKnown", basePrice > 0L)),
             tier = obj.optStringClean("tier").ifBlank { null },
             canSell = obj.optBoolFlex("canSell"),
-            remainingQuota = obj.optLongFlex("remainingQuota"),
-            ownerName = obj.optStringClean("ownerName"),
+            remainingQuota = obj.optLongFlex("remainingQuota", obj.optLongFlex("remaining")),
+            ownerName = obj.optStringClean("ownerName").ifBlank { obj.optStringClean("shopName") },
         )
     }
 
@@ -1503,52 +1503,118 @@ object FeatureJsonParsers {
 
     fun parseMapleMarketState(obj: JSONObject): MapleMarketState {
         val fetchedAt = SystemClock.elapsedRealtime()
-        val goodsArr = obj.optJSONArray("goods") ?: JSONArray()
+        val isSweetPotatoApi = obj.has("sweetPotato")
+        val daily = obj.optJSONObject("daily")
+        val actions = obj.optJSONObject("actions")
+        val seed = obj.optJSONObject("seed")
+        val sweetPotato = obj.optJSONObject("sweetPotato")
+        val luckCoin = obj.optJSONObject("luckCoin")
+        val commission = obj.optJSONObject("commission")
+        val queryState = obj.optJSONObject("queryState") ?: obj.optJSONObject("shop")
+        val errors = obj.optJSONObject("errors")
+        val catalog = obj.optJSONArray("catalog")
+        val goodsArr = obj.optJSONArray("goods") ?: catalog ?: JSONArray()
         val goods = buildList(goodsArr.length()) {
             for (i in 0 until goodsArr.length()) {
                 val g = goodsArr.optJSONObject(i) ?: continue
-                val limitTimes = if (g.has("limitTimes") && !g.isNull("limitTimes")) g.optIntFlex("limitTimes") else null
-                val remaining = if (g.has("remaining") && !g.isNull("remaining")) g.optIntFlex("remaining") else null
+                val index = g.optIntFlex("id", g.optIntFlex("index"))
+                val itemId = g.optStringClean("itemId").toIntOrNull() ?: 0
+                val nameKnown = !g.has("nameKnown") || g.optBoolFlex("nameKnown")
+                val rewards = g.optJSONArray("items") ?: if (itemId > 0) {
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", itemId)
+                            .put("count", 1)
+                            .put("name", g.optStringClean("name"))
+                            .put("image", g.optStringClean("image"))
+                    )
+                } else null
+                val limitTimes = when {
+                    g.has("limitTimes") && !g.isNull("limitTimes") -> g.optIntFlex("limitTimes")
+                    g.has("totalLimit") && !g.isNull("totalLimit") -> g.optIntFlex("totalLimit")
+                    else -> null
+                }
+                val remaining = when {
+                    g.has("remaining") && !g.isNull("remaining") -> g.optIntFlex("remaining")
+                    g.has("remainingCount") && !g.isNull("remainingCount") -> g.optIntFlex("remainingCount")
+                    else -> null
+                }
                 add(
                     MapleMarketGoodsItem(
-                        id = g.optIntFlex("id"),
-                        name = g.optStringClean("name"),
+                        id = index,
+                        name = g.optStringClean("name").ifBlank { "未知兑换物品（档位 $index）" },
                         description = g.optStringClean("description"),
-                        items = parseMapleMarketGoodsRewards(g.optJSONArray("items")),
+                        items = parseMapleMarketGoodsRewards(rewards),
                         price = g.optLongFlex("price"),
                         limitType = g.optIntFlex("limitType"),
                         limitTimes = limitTimes,
                         remaining = remaining,
-                        exchangeable = g.optBoolFlex("exchangeable"),
+                        exchangeable = g.optBoolFlex("exchangeable") && nameKnown &&
+                            (actions?.optJSONObject("exchange")?.optBoolFlex("enabled") ?: true),
                     )
                 )
             }
         }
+        val serverTimeMs = normalizeTimestampMs(obj.optLongFlex("serverTime", System.currentTimeMillis()))
+        val startTimeMs = normalizeTimestampMs(obj.optLongFlex("startTime"))
+        val endTimeMs = normalizeTimestampMs(obj.optLongFlex("endTime"))
+        val active = obj.optBoolFlex("active", obj.optStringClean("phase") == "active")
+        val phase = if (!isSweetPotatoApi) {
+            obj.optStringClean("phase", "unavailable").ifBlank { "unavailable" }
+        } else when {
+            active -> "active"
+            endTimeMs > 0L && serverTimeMs >= endTimeMs -> "settlement"
+            startTimeMs > 0L && serverTimeMs < startTimeMs -> "upcoming"
+            else -> "unavailable"
+        }
+        val seedBalance = seed?.optLongFlex("balance")
+        val cropBalance = sweetPotato?.optLongFlex("balance")
+        val coinBalance = luckCoin?.optLongFlex("balance")
+        val claimCommission = actions?.optJSONObject("claimCommission")
+        val parsedQuote = parseMapleMarketQuote(obj.optJSONObject("quote") ?: queryState)
+        val sellActionEnabled = actions?.optJSONObject("sell")?.optBoolFlex("enabled")
+        val quote = if (isSweetPotatoApi && parsedQuote != null && sellActionEnabled != null) {
+            parsedQuote.copy(canSell = parsedQuote.canSell && sellActionEnabled)
+        } else parsedQuote
+        val dataWarnings = if (isSweetPotatoApi && errors != null) {
+            listOf(
+                "bag" to "背包库存读取失败",
+                "activityQuery" to "小铺行情读取失败",
+                "catalog" to "兑换目录读取失败",
+            ).mapNotNull { (key, label) ->
+                errors.optStringClean(key).takeIf { it.isNotBlank() }?.let { "$label：$it" }
+            }
+        } else emptyList()
         return MapleMarketState(
-            activityId = obj.optStringClean("activityId"),
-            serverTimeMs = normalizeTimestampMs(obj.optLongFlex("serverTime", System.currentTimeMillis())),
+            activityId = obj.optStringClean("activityId").ifBlank { "2026111707" },
+            serverTimeMs = serverTimeMs,
             receivedAtElapsedMs = fetchedAt,
-            startTimeMs = normalizeTimestampMs(obj.optLongFlex("startTime")),
-            endTimeMs = normalizeTimestampMs(obj.optLongFlex("endTime")),
-            phase = obj.optStringClean("phase", "unavailable").ifBlank { "unavailable" },
-            seedClaimed = obj.optBoolFlex("seedClaimed"),
-            canClaimSeed = obj.optBoolFlex("canClaimSeed"),
+            startTimeMs = startTimeMs,
+            endTimeMs = endTimeMs,
+            phase = phase,
+            seedClaimed = daily?.optBoolFlex("seedClaimed") ?: obj.optBoolFlex("seedClaimed"),
+            canClaimSeed = actions?.optJSONObject("claimSeed")?.optBoolFlex("enabled")
+                ?: obj.optBoolFlex("canClaimSeed"),
             seedItemId = obj.optIntFlex("seedItemId", 20307),
             cropItemId = obj.optIntFlex("cropItemId", 1032),
             coinItemId = obj.optIntFlex("coinItemId", 1033),
-            shared = obj.optBoolFlex("shared"),
-            canShare = obj.optBoolFlex("canShare"),
-            coinBalance = obj.optLongFlex("coinBalance"),
-            pendingCommissionCoin = obj.optLongFlex("pendingCommissionCoin"),
+            shared = daily?.optBoolFlex("shared") ?: obj.optBoolFlex("shared"),
+            canShare = actions?.optJSONObject("share")?.optBoolFlex("enabled") ?: obj.optBoolFlex("canShare"),
+            coinBalance = coinBalance ?: obj.optLongFlex("coinBalance"),
+            coinBalanceKnown = luckCoin?.optBoolFlex("balanceKnown") ?: true,
+            pendingCommissionCoin = commission?.optLongFlex("pending") ?: obj.optLongFlex("pendingCommissionCoin"),
             pendingCommissionCount = obj.optIntFlex("pendingCommissionCount"),
-            canClaimCommission = obj.optBoolFlex("canClaimCommission"),
+            canClaimCommission = claimCommission?.optBoolFlex("enabled") ?: obj.optBoolFlex("canClaimCommission"),
             purchaseLogUnread = obj.optBoolFlex("purchaseLogUnread"),
             rules = parseStringList(obj.optJSONArray("rules")).map { cleanHtml(it) }.filter { it.isNotEmpty() },
-            quote = parseMapleMarketQuote(obj.optJSONObject("quote")),
+            quote = quote,
             goods = goods,
-            seedStock = obj.optLongFlex("seedStock"),
-            cropStock = obj.optLongFlex("cropStock"),
-            sellableCropStock = obj.optLongFlex("sellableCropStock"),
+            dataWarnings = dataWarnings,
+            seedStock = seedBalance ?: obj.optLongFlex("seedStock"),
+            seedStockKnown = seed?.optBoolFlex("balanceKnown") ?: true,
+            cropStock = cropBalance ?: obj.optLongFlex("cropStock"),
+            cropStockKnown = sweetPotato?.optBoolFlex("balanceKnown") ?: true,
+            sellableCropStock = cropBalance ?: obj.optLongFlex("sellableCropStock"),
         )
     }
 
@@ -1557,16 +1623,18 @@ object FeatureJsonParsers {
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val r = arr.optJSONObject(i) ?: continue
-                val sellerGid = r.optLongFlex("sellerGid")
+                val sellerGid = r.optLongFlex("sellerGid", r.optLongFlex("gid"))
                 add(
                     MapleMarketPurchaseLogItem(
                         timestampMs = normalizeTimestampMs(r.optLongFlex("timestamp")),
                         sellerGid = sellerGid,
-                        sellerName = r.optStringClean("sellerName").ifBlank { "GID:$sellerGid" },
-                        sellerAvatar = r.optStringClean("sellerAvatar"),
-                        sellerLevel = r.optIntFlex("sellerLevel"),
-                        soldCount = r.optLongFlex("soldCount"),
-                        income = r.optLongFlex("income"),
+                        sellerName = r.optStringClean("sellerName").ifBlank {
+                            r.optStringClean("name").ifBlank { "GID:$sellerGid" }
+                        },
+                        sellerAvatar = r.optStringClean("sellerAvatar").ifBlank { r.optStringClean("avatar") },
+                        sellerLevel = r.optIntFlex("sellerLevel", r.optIntFlex("level")),
+                        soldCount = r.optLongFlex("soldCount", r.optLongFlex("count")),
+                        income = r.optLongFlex("income", r.optLongFlex("total")),
                         commission = r.optLongFlex("commission"),
                     )
                 )
@@ -1575,62 +1643,81 @@ object FeatureJsonParsers {
     }
 
     fun parseMapleMarketSeedResult(obj: JSONObject): MapleMarketSeedResult {
-        val dataObj = obj.optJSONObject("data")
-        val seedObj = dataObj?.optJSONObject("seed")
+        val result = obj.optJSONObject("result") ?: obj
+        val seedObj = result.optJSONObject("seed") ?: result.optJSONObject("grant")
+        val confirmed = obj.optBoolFlex("success") || obj.optStringClean("status") == "confirmed"
         return MapleMarketSeedResult(
-            status = obj.optStringClean("status"),
-            message = obj.optStringClean("message"),
-            seedId = seedObj?.optIntFlex("id") ?: 0,
+            status = if (confirmed) "confirmed" else obj.optStringClean("status"),
+            message = result.optStringClean("message").ifBlank { obj.optStringClean("message") },
+            seedId = seedObj?.optIntFlex("id", seedObj.optIntFlex("itemId")) ?: 0,
             seedCount = seedObj?.optLongFlex("count") ?: 0L,
             seedName = seedObj?.optStringClean("name", "红薯种子").orEmpty().ifBlank { "红薯种子" },
         )
     }
 
     fun parseMapleMarketShareBoostResult(obj: JSONObject): MapleMarketShareBoostResult {
-        val dataObj = obj.optJSONObject("data")
-        val seedObj = dataObj?.optJSONObject("seed")
+        val result = obj.optJSONObject("result") ?: obj
+        val grant = result.optJSONObject("grant")
+        val snapshot = obj.optJSONObject("snapshot")
+        val queryState = snapshot?.optJSONObject("queryState")
+        val bonusPrice = result.optLongFlex("bonusPrice", result.optLongFlex("boost"))
         return MapleMarketShareBoostResult(
-            status = obj.optStringClean("status"),
-            message = obj.optStringClean("message"),
-            boost = dataObj?.optLongFlex("boost") ?: 0L,
-            finalPrice = dataObj?.optLongFlex("finalPrice") ?: 0L,
-            priceRateBp = dataObj?.optIntFlex("priceRateBp") ?: 0,
-            seedCount = seedObj?.optLongFlex("count") ?: 0L,
-            seedName = seedObj?.optStringClean("name", "红薯种子").orEmpty().ifBlank { "红薯种子" },
+            status = if (obj.optBoolFlex("success") || obj.optStringClean("status") == "confirmed") "confirmed"
+                else obj.optStringClean("status"),
+            message = result.optStringClean("message").ifBlank { obj.optStringClean("message") },
+            boost = bonusPrice,
+            finalPrice = result.optLongFlex("finalPrice", queryState?.optLongFlex("price") ?: 0L),
+            priceRateBp = result.optIntFlex("priceRateBp"),
+            seedCount = grant?.optLongFlex("count") ?: result.optJSONObject("seed")?.optLongFlex("count") ?: 0L,
+            seedName = grant?.optStringClean("name", "红薯种子").orEmpty().ifBlank { "红薯种子" },
         )
     }
 
     fun parseMapleMarketCommissionResult(obj: JSONObject): MapleMarketCommissionResult {
-        val dataObj = obj.optJSONObject("data")
+        val result = obj.optJSONObject("result") ?: obj
         return MapleMarketCommissionResult(
-            status = obj.optStringClean("status"),
-            message = obj.optStringClean("message"),
-            claimedCoin = dataObj?.optLongFlex("claimedCoin") ?: 0L,
-            claimedCount = dataObj?.optIntFlex("claimedCount") ?: 0,
-            coinBalance = dataObj?.optLongFlex("coinBalance") ?: 0L,
+            status = if (obj.optBoolFlex("success") || obj.optStringClean("status") == "confirmed") "confirmed"
+                else obj.optStringClean("status"),
+            message = result.optStringClean("message").ifBlank { obj.optStringClean("message") },
+            claimedCoin = result.optLongFlex("claimedCoin", result.optLongFlex("amount")),
+            claimedCount = result.optIntFlex("claimedCount"),
+            coinBalance = result.optLongFlex("coinBalance", result.optLongFlex("balance")),
         )
     }
 
     fun parseMapleMarketSellResult(obj: JSONObject): MapleMarketSellResult {
-        val rem = if (obj.has("remainingQuota") && !obj.isNull("remainingQuota")) {
-            obj.optLongFlex("remainingQuota")
+        val result = obj.optJSONObject("result") ?: obj
+        val quotaKey = if (result.has("remainingQuota")) "remainingQuota" else "quota"
+        val rem = if (result.has(quotaKey) && !result.isNull(quotaKey)) {
+            result.optLongFlex(quotaKey)
         } else null
         return MapleMarketSellResult(
-            sold = obj.optLongFlex("sold"),
-            unitPrice = obj.optLongFlex("unitPrice"),
-            income = obj.optLongFlex("income"),
-            coinBalance = obj.optLongFlex("coinBalance"),
+            sold = result.optLongFlex("sold", result.optLongFlex("count")),
+            unitPrice = result.optLongFlex("unitPrice", result.optLongFlex("price")),
+            income = result.optLongFlex("income", result.optLongFlex("total")),
+            coinBalance = result.optLongFlex("coinBalance", result.optLongFlex("balance")),
             remainingQuota = rem,
         )
     }
 
     fun parseMapleMarketExchangeResult(obj: JSONObject): MapleMarketExchangeResult {
+        val result = obj.optJSONObject("result") ?: obj
+        val count = result.optIntFlex("count")
+        val unitPrice = result.optLongFlex("unitPrice", result.optLongFlex("price"))
+        val grant = result.optJSONObject("grant")
+        val items = result.optJSONArray("items") ?: if (grant != null) {
+            JSONArray().put(
+                JSONObject()
+                    .put("id", grant.optIntFlex("itemId"))
+                    .put("count", grant.optLongFlex("count"))
+            )
+        } else null
         return MapleMarketExchangeResult(
-            goodsId = obj.optIntFlex("goodsId"),
-            count = obj.optIntFlex("count"),
-            cost = obj.optLongFlex("cost"),
-            coinBalance = obj.optLongFlex("coinBalance"),
-            items = parseMapleMarketGoodsRewards(obj.optJSONArray("items")),
+            goodsId = result.optIntFlex("goodsId", result.optIntFlex("index")),
+            count = count,
+            cost = result.optLongFlex("cost", unitPrice * count),
+            coinBalance = result.optLongFlex("coinBalance", result.optLongFlex("balance")),
+            items = parseMapleMarketGoodsRewards(items),
         )
     }
 

@@ -855,6 +855,7 @@ data class MapleMarketState(
     val shared: Boolean = false,
     val canShare: Boolean = false,
     val coinBalance: Long = 0L,
+    val coinBalanceKnown: Boolean = true,
     val pendingCommissionCoin: Long = 0L,
     val pendingCommissionCount: Int = 0,
     val canClaimCommission: Boolean = false,
@@ -862,8 +863,11 @@ data class MapleMarketState(
     val rules: List<String> = emptyList(),
     val quote: MapleMarketQuote? = null,
     val goods: List<MapleMarketGoodsItem> = emptyList(),
+    val dataWarnings: List<String> = emptyList(),
     val seedStock: Long = 0L,
+    val seedStockKnown: Boolean = true,
     val cropStock: Long = 0L,
+    val cropStockKnown: Boolean = true,
     val sellableCropStock: Long = 0L,
 )
 

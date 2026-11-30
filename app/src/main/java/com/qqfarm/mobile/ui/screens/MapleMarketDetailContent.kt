@@ -228,6 +228,10 @@ fun MapleMarketDetailContent(
             onMessage(actionLockError ?: "状态待核对，请先刷新")
             return
         }
+        if (!current.cropStockKnown) {
+            onMessage("蜜薯库存未知，请刷新活动状态")
+            return
+        }
         if (current.sellableCropStock <= 0L) {
             onMessage("当前暂无可出售的蜜薯")
             return
@@ -354,6 +358,45 @@ fun MapleMarketDetailContent(
                 }
             }
 
+            if (current.dataWarnings.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 8.dp),
+                    shape = RoundedCornerShape(AppleRadius.tile),
+                    color = apple.orange.copy(alpha = 0.09f),
+                    border = BorderStroke(0.5.dp, apple.orange.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = apple.orange,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = current.dataWarnings.joinToString("；"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = apple.primaryText,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { loadMarket() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("刷新")
+                        }
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -452,7 +495,7 @@ fun MapleMarketDetailContent(
                 scope.launch {
                     busy = true
                     val result = runCatching {
-                        apiClient.sellMapleMarketCrop(accountId, count.toLong(), target.quote.unitPrice)
+                        apiClient.sellMapleMarketCrop(accountId, count.toLong())
                     }
                     result.onSuccess { res ->
                         sellTarget = null
@@ -480,7 +523,7 @@ fun MapleMarketDetailContent(
                 scope.launch {
                     busy = true
                     runCatching {
-                        apiClient.exchangeMapleMarketGoods(accountId, offer.id, count, offer.price)
+                        apiClient.exchangeMapleMarketGoods(accountId, offer.id, count)
                     }.onSuccess { res ->
                         exchangeTarget = null
                         onMessage("已兑换 ${offer.name} ×${res.count}，扣除 ${formatNumber(res.cost)} 福气币")
@@ -583,8 +626,8 @@ private fun MapleMarketOverviewCard(
                 MapleWalletTile(
                     itemId = state.coinItemId,
                     label = "福气币",
-                    value = formatCompactCount(state.coinBalance),
-                    subValue = "活动货币",
+                    value = if (state.coinBalanceKnown) formatCompactCount(state.coinBalance) else "—",
+                    subValue = if (state.coinBalanceKnown) "活动货币" else "余额未知",
                     fallbackIcon = Icons.Rounded.Paid,
                     accentColor = apple.orange,
                     modifier = Modifier.weight(1f),
@@ -592,8 +635,12 @@ private fun MapleMarketOverviewCard(
                 MapleWalletTile(
                     itemId = state.seedItemId,
                     label = "红薯种子",
-                    value = formatCompactCount(state.seedStock),
-                    subValue = if (state.seedClaimed) "今日已领" else "可种植",
+                    value = if (state.seedStockKnown) formatCompactCount(state.seedStock) else "—",
+                    subValue = when {
+                        !state.seedStockKnown -> "库存未知"
+                        state.seedClaimed -> "今日已领"
+                        else -> "可种植"
+                    },
                     fallbackIcon = Icons.Rounded.Grass,
                     accentColor = apple.emerald,
                     modifier = Modifier.weight(1f),
@@ -601,8 +648,12 @@ private fun MapleMarketOverviewCard(
                 MapleWalletTile(
                     itemId = state.cropItemId,
                     label = "蜜薯库存",
-                    value = formatCompactCount(state.cropStock),
-                    subValue = "可售 ${formatCompactCount(state.sellableCropStock)}",
+                    value = if (state.cropStockKnown) formatCompactCount(state.cropStock) else "—",
+                    subValue = if (state.cropStockKnown) {
+                        "可售 ${formatCompactCount(state.sellableCropStock)}"
+                    } else {
+                        "库存未知"
+                    },
                     fallbackIcon = Icons.Rounded.Eco,
                     accentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f),
@@ -875,7 +926,8 @@ private fun MapleShopTab(
                     }
 
                     if (state.phase == "active") {
-                        val canSelfSell = !busy && !actionLocked && quote?.canSell == true && state.sellableCropStock > 0L
+                        val canSelfSell = !busy && !actionLocked && state.cropStockKnown &&
+                            quote?.canSell == true && state.sellableCropStock > 0L
                         Button(
                             onClick = onOpenSelfSell,
                             enabled = canSelfSell,
@@ -889,7 +941,9 @@ private fun MapleShopTab(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                if (state.sellableCropStock > 0L) {
+                                if (!state.cropStockKnown) {
+                                    "蜜薯库存未知"
+                                } else if (state.sellableCropStock > 0L) {
                                     "卖给自家 (${formatCompactCount(state.sellableCropStock)})"
                                 } else {
                                     "暂无可售蜜薯"
@@ -969,6 +1023,8 @@ private fun MapleShopTab(
                 }
                 val commissionSubtitle = if (state.pendingCommissionCount > 0) {
                     "${state.pendingCommissionCount} 笔好友成交待领 · 按成交额 2% 分成"
+                } else if (state.pendingCommissionCoin > 0L) {
+                    "待领提成 · 按成交额 2% 分成"
                 } else {
                     "好友通过你的分享出售蜜薯，你获得 2% 福气币分成"
                 }
@@ -1100,7 +1156,7 @@ private fun MapleExchangeTab(
     ) {
         item {
             AppleSectionHeader(
-                title = "兑换商品 (${state.goods.size}) · 持有 ${formatNumber(state.coinBalance)} 福气币",
+                title = "兑换商品 (${state.goods.size}) · 持有 ${if (state.coinBalanceKnown) formatNumber(state.coinBalance) else "—"} 福气币",
             )
         }
         items(state.goods, key = { it.id }) { goods ->
@@ -1611,6 +1667,13 @@ private fun evaluateGoodsAction(
             enabled = false,
             label = "暂不可兑",
             reason = "当前活动阶段不可兑换",
+        )
+    }
+    if (!state.coinBalanceKnown) {
+        return MapleGoodsActionState(
+            enabled = false,
+            label = "暂不可兑",
+            reason = "福气币余额未知，请刷新活动状态",
         )
     }
     if (goods.price > state.coinBalance) {

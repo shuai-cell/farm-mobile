@@ -1234,14 +1234,14 @@ class FarmApiClient {
     }
 
     suspend fun getMapleMarketState(accountId: String): MapleMarketState {
-        val json = executeJson("GET", "/api/activities/maple-market", accountIdOverride = accountId)
+        val json = executeJson("GET", "/api/activity-center/sweet-potato", accountIdOverride = accountId)
         return FeatureJsonParsers.parseMapleMarketState(json.optJSONObject("data") ?: JSONObject())
     }
 
     suspend fun claimMapleMarketSeed(accountId: String): MapleMarketSeedResult {
         val json = executeJson(
             "POST",
-            "/api/activities/maple-market/claim-seed",
+            "/api/activity-center/sweet-potato/seed/claim",
             body = JSONObject(),
             accountIdOverride = accountId,
         )
@@ -1251,7 +1251,7 @@ class FarmApiClient {
     suspend fun shareBoostMapleMarket(accountId: String): MapleMarketShareBoostResult {
         val json = executeJson(
             "POST",
-            "/api/activities/maple-market/share-boost",
+            "/api/activity-center/sweet-potato/share",
             body = JSONObject(),
             accountIdOverride = accountId,
         )
@@ -1261,24 +1261,18 @@ class FarmApiClient {
     suspend fun claimMapleMarketCommission(accountId: String): MapleMarketCommissionResult {
         val json = executeJson(
             "POST",
-            "/api/activities/maple-market/claim-commission",
+            "/api/activity-center/sweet-potato/commission/claim",
             body = JSONObject(),
             accountIdOverride = accountId,
         )
         return FeatureJsonParsers.parseMapleMarketCommissionResult(json.optJSONObject("data") ?: JSONObject())
     }
 
-    suspend fun sellMapleMarketCrop(
-        accountId: String,
-        count: Long,
-        expectedUnitPrice: Long,
-    ): MapleMarketSellResult {
-        val body = JSONObject()
-            .put("count", count)
-            .put("expectedUnitPrice", expectedUnitPrice)
+    suspend fun sellMapleMarketCrop(accountId: String, count: Long): MapleMarketSellResult {
+        val body = JSONObject().put("count", count)
         val json = executeJson(
             "POST",
-            "/api/activities/maple-market/sell",
+            "/api/activity-center/sweet-potato/sell",
             body = body,
             accountIdOverride = accountId,
         )
@@ -1289,15 +1283,13 @@ class FarmApiClient {
         accountId: String,
         goodsId: Int,
         count: Int,
-        expectedUnitPrice: Long,
     ): MapleMarketExchangeResult {
         val body = JSONObject()
-            .put("goodsId", goodsId)
+            .put("index", goodsId)
             .put("count", count)
-            .put("expectedUnitPrice", expectedUnitPrice)
         val json = executeJson(
             "POST",
-            "/api/activities/maple-market/exchange",
+            "/api/activity-center/sweet-potato/exchange",
             body = body,
             accountIdOverride = accountId,
         )
@@ -1307,7 +1299,7 @@ class FarmApiClient {
     suspend fun getMapleMarketPurchaseLog(accountId: String): List<MapleMarketPurchaseLogItem> {
         val json = executeJson(
             "GET",
-            "/api/activities/maple-market/purchase-log",
+            "/api/activity-center/sweet-potato/records",
             accountIdOverride = accountId,
         )
         return FeatureJsonParsers.parseMapleMarketPurchaseLog(json.optJSONObject("data") ?: JSONObject())
