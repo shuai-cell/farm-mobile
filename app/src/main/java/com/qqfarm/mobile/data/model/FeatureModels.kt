@@ -119,6 +119,7 @@ data class MallCatalog(
     val shopId: Int = 0,
     val slotType: Int = 1,
     val subSlotType: Int = 0,
+    val version: Int = 0,
     val serverTimeMs: Long = 0L,
     val receivedAtElapsedMs: Long = 0L,
     val refreshCountdownSec: Long = 0L,

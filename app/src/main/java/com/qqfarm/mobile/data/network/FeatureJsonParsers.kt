@@ -330,6 +330,7 @@ object FeatureJsonParsers {
             shopId = obj.optIntFlex("shopId"),
             slotType = obj.optIntFlex("slotType", 1),
             subSlotType = obj.optIntFlex("subSlotType"),
+            version = obj.optIntFlex("version"),
             serverTimeMs = normalizeTimestampMs(obj.optLongFlex("serverTime", System.currentTimeMillis())),
             receivedAtElapsedMs = fetchedAt,
             refreshCountdownSec = obj.optLongFlex("refreshCountdown"),

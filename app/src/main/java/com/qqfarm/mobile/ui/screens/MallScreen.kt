@@ -140,7 +140,7 @@ fun MallScreen(
         FarmMallContent(
             session = session,
             apiClient = apiClient,
-            selectedTab = selectedShopTab.coerceIn(0, 5),
+            selectedTab = selectedShopTab.coerceIn(0, 6),
             onSelectTab = onSelectShopTab,
             busyState = busy,
             onBusyChange = onBusyChange,
@@ -191,12 +191,13 @@ private fun FarmMallContent(
     val slotTypeForTab = when (selectedTab) {
         2 -> 5
         3 -> 0
-        4 -> 4
+        5 -> 4
         else -> 1
     }
     val isSeedShopTab = selectedTab == 1
     val isPropsShop = selectedTab == 3
-    val isMysteryTab = selectedTab == 5
+    val isRareShop = selectedTab == 4
+    val isMysteryTab = selectedTab == 6
 
     suspend fun loadCurrentShop() {
         if (!isConnected || refreshing) return
@@ -216,7 +217,12 @@ private fun FarmMallContent(
                         )
                     )
                 }
-                else -> catalog = apiClient.fetchMallCatalog(accountId, slotTypeForTab, isPropsShop)
+                else -> catalog = apiClient.fetchMallCatalog(
+                    accountId = accountId,
+                    slotType = slotTypeForTab,
+                    propsShop = isPropsShop,
+                    rareShop = isRareShop,
+                )
             }
         } catch (e: ApiException) {
             loadError = e.message
@@ -234,7 +240,7 @@ private fun FarmMallContent(
 
     Column(modifier = Modifier.fillMaxSize()) {
         AppleScrollablePills(
-            options = listOf("游戏商城", "种子商店", "限时商店", "道具商店", "SVIP", "神秘商人"),
+            options = listOf("游戏商城", "种子商店", "限时商店", "道具商店", "稀有商店", "SVIP", "神秘商人"),
             selectedIndex = selectedTab,
             onSelect = { idx ->
                 if (!purchasing) onSelectTab(idx)
@@ -244,7 +250,7 @@ private fun FarmMallContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .swipeToSwitchTabs(selectedTab, 6, !purchasing) { idx -> onSelectTab(idx) },
+                .swipeToSwitchTabs(selectedTab, 7, !purchasing) { idx -> onSelectTab(idx) },
         ) {
 
             if (!isConnected) {
@@ -479,7 +485,7 @@ private fun FarmMallContent(
                         return@PullToRefreshBox
                     }
 
-                    val filterDefs = if (isPropsShop) {
+                    val filterDefs = if (isPropsShop || isRareShop) {
                         listOf("全部", "免费", "折扣")
                     } else {
                         listOf("全部", "免费", "折扣", "化肥", "狗粮", "活动限定")
@@ -487,7 +493,7 @@ private fun FarmMallContent(
                     val elapsedSec = ((clockTickMs - cat.receivedAtElapsedMs) / 1000L).coerceAtLeast(0L)
                     val serverNowMs = cat.serverTimeMs + elapsedSec * 1000L
 
-                    val filtered = remember(cat, filterIdx, search, isPropsShop) {
+                    val filtered = remember(cat, filterIdx, search, isPropsShop, isRareShop) {
                         val kw = search.trim().lowercase()
                         cat.goods.filter { g ->
                             val names = (listOf(g.name) + g.rewards.map { it.name }).joinToString(" ").lowercase()
@@ -495,9 +501,9 @@ private fun FarmMallContent(
                             val matchesFilter = when (filterIdx) {
                                 1 -> g.isFree
                                 2 -> g.isDiscounted || g.discountText.isNotBlank()
-                                3 -> if (isPropsShop) true else names.contains("化肥")
-                                4 -> if (isPropsShop) true else names.contains("狗粮")
-                                5 -> if (isPropsShop) true else (g.isDiscounted || g.rewards.any { it.id in ACTIVITY_ITEM_IDS })
+                                3 -> if (isPropsShop || isRareShop) true else names.contains("化肥")
+                                4 -> if (isPropsShop || isRareShop) true else names.contains("狗粮")
+                                5 -> if (isPropsShop || isRareShop) true else (g.isDiscounted || g.rewards.any { it.id in ACTIVITY_ITEM_IDS })
                                 else -> true
                             }
                             matchesKw && matchesFilter
@@ -523,6 +529,7 @@ private fun FarmMallContent(
                                 ) {
                                     val statusText = when {
                                         isPropsShop -> "道具商店"
+                                        isRareShop -> "稀有商店 · 本轮限购"
                                         slotTypeForTab == 4 && cat.membership != null -> if (cat.membership.isSvip) {
                                             "SVIP 生效中 · 剩 ${cat.membership.remainingDays} 天"
                                         } else "非 SVIP 会员（仅预览）"
@@ -736,7 +743,11 @@ private fun FarmMallContent(
     selectedGoods?.let { goods ->
         MallPurchaseSheet(
             goods = goods,
-            limitLabel = if (isPropsShop) "限购" else mallLimitLabel(goods.limit?.type),
+            limitLabel = when {
+                isRareShop -> "本轮限购"
+                isPropsShop -> "限购"
+                else -> mallLimitLabel(goods.limit?.type)
+            },
             pending = purchasing,
             onDismiss = { if (!purchasing) selectedGoods = null },
             onConfirm = { count ->
@@ -751,6 +762,8 @@ private fun FarmMallContent(
                                 slotType = slotTypeForTab,
                                 propsShop = isPropsShop,
                                 count = count,
+                                rareShop = isRareShop,
+                                catalogVersion = catalog?.version ?: 0,
                             )
                         }.onSuccess { res ->
                             selectedGoods = null

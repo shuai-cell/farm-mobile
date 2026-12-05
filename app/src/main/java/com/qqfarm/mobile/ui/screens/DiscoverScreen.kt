@@ -48,9 +48,9 @@ fun DiscoverScreen(
     }
 
     val options = if (gameSpace == GameSpace.RANCH) {
-        listOf("牧场活动", "牧场商城", "节令日历")
+        listOf("牧场活动", "牧场商城", "节令日历", "插件")
     } else {
-        listOf("活动", "商城", "节令日历")
+        listOf("活动", "商城", "节令日历", "插件")
     }
 
     Column(
@@ -66,7 +66,7 @@ fun DiscoverScreen(
             ) {
                 AppleSegmentedControl(
                     options = options,
-                    selectedIndex = selectedSubTab.coerceIn(0, 2),
+                    selectedIndex = selectedSubTab.coerceIn(0, 3),
                     onSelect = { if (!mallBusy.value) onSelectSubTab(it) },
                 )
             }
@@ -78,12 +78,12 @@ fun DiscoverScreen(
                 .fillMaxWidth()
                 .weight(1f)
                 .swipeToSwitchTabs(
-                    selectedIndex = selectedSubTab.coerceIn(0, 2),
-                    count = 3,
+                    selectedIndex = selectedSubTab.coerceIn(0, 3),
+                    count = 4,
                     enabled = !mallBusy.value && !(selectedSubTab == 0 && activityDetailOpen),
                 ) { idx -> if (!mallBusy.value) onSelectSubTab(idx) },
         ) {
-            when (selectedSubTab.coerceIn(0, 2)) {
+            when (selectedSubTab.coerceIn(0, 3)) {
                 0 -> ActivityCenterScreen(
                     session = session,
                     apiClient = apiClient,
@@ -107,6 +107,7 @@ fun DiscoverScreen(
                     apiClient = apiClient,
                     onMessage = onMessage,
                 )
+                3 -> PluginCenterScreen(session = session)
             }
         }
     }

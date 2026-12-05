@@ -855,11 +855,12 @@ class FarmApiClient {
         slotType: Int,
         propsShop: Boolean = false,
         subSlotType: Int = 1,
+        rareShop: Boolean = false,
     ): MallCatalog {
-        val path = if (propsShop) {
-            "/api/props-shop"
-        } else {
-            "/api/game-mall?slotType=$slotType&subSlotType=$subSlotType"
+        val path = when {
+            rareShop -> "/api/rare-shop"
+            propsShop -> "/api/props-shop"
+            else -> "/api/game-mall?slotType=$slotType&subSlotType=$subSlotType"
         }
         val json = executeJson("GET", path, accountIdOverride = accountId)
         val parsed = FeatureJsonParsers.parseMallCatalog(json.optJSONObject("data") ?: JSONObject())
@@ -872,27 +873,40 @@ class FarmApiClient {
         slotType: Int,
         propsShop: Boolean,
         count: Int,
+        rareShop: Boolean = false,
+        catalogVersion: Int = 0,
     ): MallPurchaseResult {
         val rewardsArray = JSONArray()
         for (r in goods.rewards) {
             rewardsArray.put(JSONObject().put("id", r.id).put("count", r.count))
         }
+        val payload = JSONObject()
+            .put("goodsId", goods.id)
+            .put("count", count)
         val expectedPrice = JSONObject()
             .put("id", goods.priceId)
             .put("count", goods.priceCount)
             .put("rewards", rewardsArray)
-        val payload = JSONObject()
-            .put("goodsId", goods.id)
-            .put("expectedPrice", expectedPrice)
-            .put("slotType", slotType)
-            .put("count", count)
-        if (propsShop) {
-            val expectedOffer = JSONObject()
-                .put("price", JSONObject().put("id", goods.priceId).put("count", goods.priceCount))
-                .put("rewards", rewardsArray)
-            payload.put("expectedOffer", expectedOffer)
+        val expectedOffer = JSONObject()
+            .put("price", JSONObject().put("id", goods.priceId).put("count", goods.priceCount))
+            .put("rewards", rewardsArray)
+        val path = when {
+            rareShop -> {
+                payload.put("expectedOffer", expectedOffer.put("version", catalogVersion))
+                "/api/rare-shop/purchase"
+            }
+            propsShop -> {
+                payload.put("expectedPrice", expectedPrice)
+                payload.put("slotType", slotType)
+                payload.put("expectedOffer", expectedOffer)
+                "/api/props-shop/purchase"
+            }
+            else -> {
+                payload.put("expectedPrice", expectedPrice)
+                payload.put("slotType", slotType)
+                "/api/game-mall/purchase"
+            }
         }
-        val path = if (propsShop) "/api/props-shop/purchase" else "/api/game-mall/purchase"
         val json = executeJson("POST", path, body = payload, accountIdOverride = accountId)
         val res = FeatureJsonParsers.parseMallPurchaseResult(json.optJSONObject("data") ?: JSONObject())
         return if (res.catalog != null) {

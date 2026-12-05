@@ -153,22 +153,24 @@ private val FARM_SWITCHES = listOf(
 
 private val RANCH_SWITCHES = listOf(
     "ranch_harvest" to "自动收获",
-    "ranch_produce" to "自动生产",
     "ranch_buy" to "自动补栏（金券）",
+    "ranch_activate_shed" to "自动解锁一级棚（免费）",
     "ranch_upgrade" to "自动升级建筑（金券）",
     "ranch_sell" to "自动出售产物",
+    "ranch_market_organic_poop" to "集市粑粑兑换有机化肥",
+    "ranch_market_organic_pinecone" to "集市松果兑换有机化肥",
     "ranch_clean" to "自动清理",
     "ranch_grass" to "自动补充牧草",
     "ranch_grass_buy" to "牧草不足时购买（金券）",
+    "ranch_fill_cans" to "自动填充库存罐头",
     "ranch_task" to "自动领取任务奖励",
-    "ranch_share" to "每日分享礼包",
+    "ranch_illustrated" to "自动领取图鉴奖励",
     "ranch_daily_benefit" to "每日商城福利",
 )
 
 private val RANCH_CAN_STAGE_OPTIONS = listOf(
     Triple("any", "可喂养时就用", "动物允许喂罐头时立即使用"),
     Triple("longest", "仅最长阶段", "只在动物生长周期最长的阶段使用"),
-    Triple("to_production", "成长期 · 加速到生产期", "仅在成长期使用"),
     Triple("near_harvest", "成熟期 · 距收获 10 分钟内", "仅在接近收获时使用，减少浪费"),
 )
 
@@ -177,7 +179,6 @@ private fun ranchCanStageLabel(value: String): String =
 
 private val RANCH_FRIEND_SWITCHES = listOf(
     "ranch_friend_steal" to "自动偷取好友产物",
-    "ranch_friend_produce" to "自动帮忙生产",
     "ranch_friend_clean" to "自动帮好友清理",
     "ranch_stroke" to "自动抚摸动物",
     "ranch_friend_mosquito" to "自动放蚊子",
@@ -330,7 +331,7 @@ fun AutomationScreen(
         }
 
         val farmEnabled = boolOf(cfg, "farm", false)
-        val ranchEnabled = boolOf(cfg, "ranch_harvest", false) || boolOf(cfg, "ranch_produce", false)
+        val ranchEnabled = boolOf(cfg, "ranch_harvest", false)
         val fertEnabled = cfg.fertilizerMode != "none"
         val friendEnabled = boolOf(cfg, "friend", false)
         val mysteryEnabled = boolOf(cfg, "mystery_shop_auto_buy", false)
@@ -466,9 +467,7 @@ fun AutomationScreen(
                         onCheckedChange = { on ->
                             mutate { model ->
                                 model.copy(
-                                    automationBooleans = model.automationBooleans +
-                                        ("ranch_harvest" to on) +
-                                        ("ranch_produce" to on),
+                                    automationBooleans = model.automationBooleans + ("ranch_harvest" to on),
                                 )
                             }
                         },
@@ -1217,7 +1216,7 @@ private fun RanchAutomationSheet(
             }
         }
 
-        AppleSectionHeader(title = "日常牧场开关与阈值")
+        AppleSectionHeader(title = "日常牧场")
         AppleGroupedCard {
             val grassEnabled = model.automationBooleans["ranch_grass"] ?: true
             RANCH_SWITCHES.forEachIndexed { idx, (key, label) ->
@@ -1226,7 +1225,7 @@ private fun RanchAutomationSheet(
                     icon = Icons.Rounded.Pets,
                     iconTint = apple.orange,
                     title = label,
-                    checked = model.automationBooleans[key] ?: false,
+                    checked = model.automationBooleans[key] ?: (key == "ranch_fill_cans"),
                     enabled = if (key == "ranch_grass_buy") grassEnabled else true,
                     onCheckedChange = { onToggleBool(key, it) },
                 )
@@ -1263,14 +1262,6 @@ private fun RanchAutomationSheet(
         val organicCanEnabled = model.automationBooleans["ranch_feed_organic"] ?: true
         AppleSectionHeader(title = "罐头喂养策略")
         AppleGroupedCard {
-            AppleSwitchRow(
-                icon = Icons.Rounded.Science,
-                iconTint = apple.orange,
-                title = "自动填充库存罐头",
-                checked = model.automationBooleans["ranch_fill_cans"] ?: true,
-                onCheckedChange = { onToggleBool("ranch_fill_cans", it) },
-            )
-            AppleHairlineDivider(startIndent = 16.dp)
             AppleSwitchRow(
                 icon = Icons.Rounded.Science,
                 iconTint = apple.blue,
