@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
-import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -51,23 +50,17 @@ private val MOBILE_PLUGINS = listOf(
         capabilities = listOf("快速口令", "奖励邮件确认"),
         icon = Icons.Rounded.CardGiftcard,
     ),
-    MobilePlugin(
-        category = "以薯换福",
-        name = "QQ 小程序分享链接探测",
-        description = "扫描 Helper 会话中的好友铺子请求，查看行情与出售额度。",
-        capabilities = listOf("分享目标识别", "铺子行情"),
-        icon = Icons.Rounded.Storefront,
-    ),
 )
 
 @Composable
 fun PluginCenterScreen(session: SessionUiState) {
     val apple = LocalAppleColors.current
     var selectedCategory by rememberSaveable { mutableIntStateOf(0) }
-    val categories = listOf("全部插件", "福利工具", "以薯换福")
-    val plugins = remember(selectedCategory) {
-        if (selectedCategory == 0) MOBILE_PLUGINS
-        else MOBILE_PLUGINS.filter { it.category == categories[selectedCategory] }
+    val categories = listOf("全部插件", "福利工具")
+    val categoryIndex = selectedCategory.coerceIn(categories.indices)
+    val plugins = remember(categoryIndex) {
+        if (categoryIndex == 0) MOBILE_PLUGINS
+        else MOBILE_PLUGINS.filter { it.category == categories[categoryIndex] }
     }
     val accountLabel = session.currentAccount?.name?.takeIf { it.isNotBlank() } ?: "未选择账号"
     val accountRunning = session.status?.connected == true
@@ -106,7 +99,7 @@ fun PluginCenterScreen(session: SessionUiState) {
         item {
             AppleScrollablePills(
                 options = categories,
-                selectedIndex = selectedCategory,
+                selectedIndex = categoryIndex,
                 onSelect = { selectedCategory = it },
             )
         }
