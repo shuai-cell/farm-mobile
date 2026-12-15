@@ -83,6 +83,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 private val SUPPORTED_ACTIVITY_KEYS = setOf(
+    "travel",
     "maplemarket",
     "muge",
     "milk",
@@ -159,14 +160,24 @@ fun ActivityCenterScreen(
 
     val activeDetail = selectedActivity
     if (activeDetail != null) {
-        ActivityDetailScreen(
-            gameplayKey = activeDetail.first,
-            directoryItem = activeDetail.second,
-            session = session,
-            apiClient = apiClient,
-            onBack = { selectedActivity = null },
-            onMessage = onMessage,
-        )
+        if (activeDetail.first == "travel") {
+            TravelActivityScreen(
+                item = activeDetail.second,
+                session = session,
+                apiClient = apiClient,
+                onBack = { selectedActivity = null },
+                onMessage = onMessage,
+            )
+        } else {
+            ActivityDetailScreen(
+                gameplayKey = activeDetail.first,
+                directoryItem = activeDetail.second,
+                session = session,
+                apiClient = apiClient,
+                onBack = { selectedActivity = null },
+                onMessage = onMessage,
+            )
+        }
         return
     }
 
@@ -573,6 +584,7 @@ internal fun resolveGameplayKey(item: ActivityDirectoryItem): String? {
     for (rawId in ids) {
         val id = rawId.trim()
         when (id) {
+            "2026122500", "2026122501" -> return "travel"
             "2026111707", "2026111708", "2026111709" -> return "maplemarket"
             "2026111700", "2026111701", "2026111702", "2026111703", "2026111704", "2026111705", "2026111706" -> return "muge"
             "2026110100", "2026110101", "2026110102", "2026110103" -> return "milk"
@@ -589,6 +601,7 @@ internal fun resolveGameplayKey(item: ActivityDirectoryItem): String? {
 
     val title = item.name
     return when {
+        "川蜀纪行" in title -> "travel"
         "以薯换福" in title || "枫糖集市" in title || "红薯小铺" in title -> "maplemarket"
         "牧歌" in title -> "muge"
         "奶茶" in title -> "milk"
@@ -610,6 +623,7 @@ private fun resolveActivityIconUrl(item: ActivityDirectoryItem, key: String?): S
         return "/activity-assets/friend-recall/icon.png"
     }
     return when (key) {
+        "travel" -> "/activity/travel/petTravelIcon/img_petTrevelIcon_event.png"
         "maplemarket" -> "/activity-assets/maple-market/icon.png"
         "muge" -> "/activity-assets/muge/icon.png"
         "milk" -> "/activity-assets/milk-tea/logo.png"

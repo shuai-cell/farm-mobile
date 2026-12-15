@@ -85,6 +85,14 @@ class ApiException(
     val remainingMs: Long = 0L,
 ) : Exception(message)
 
+data class GiftCodeRedeemResult(
+    val status: String,
+    val code: String,
+    val message: String,
+    val mailTitle: String = "",
+    val mailId: String = "",
+)
+
 private class MutationRequestBody(private val body: RequestBody) : RequestBody() {
     override fun contentType() = body.contentType()
     override fun contentLength() = body.contentLength()
@@ -135,6 +143,10 @@ class FarmApiClient {
 
     private val systemUpdateHttpClient: OkHttpClient = okHttpClient.newBuilder()
         .readTimeout(90, TimeUnit.SECONDS)
+        .build()
+
+    private val giftCodeHttpClient: OkHttpClient = okHttpClient.newBuilder()
+        .readTimeout(65, TimeUnit.SECONDS)
         .build()
 
     fun updateSession(serverUrl: String, token: String, accountId: String) {
@@ -731,6 +743,83 @@ class FarmApiClient {
         return JsonParsers.parseAccountSettings(json.optJSONObject("data") ?: JSONObject())
     }
 
+    suspend fun fetchTravelPluginConfig(accountId: String): Pair<AccountSettingsModel, Long> {
+        val data = executeJson("GET", "/api/settings", accountIdOverride = accountId).getJSONObject("data")
+        require(data.optJSONObject("automation")?.has("travel_auto_strategy") == true) { "服务端未返回宠物游历策略，请检查服务端版本" }
+        return JsonParsers.parseAccountSettings(data) to data.optLong("serverTime", 0L)
+    }
+
+    /** 川蜀插件只更新白名单键；避免通用设置保存回写其他 automation 配置。 */
+    suspend fun saveTravelAutomationSettings(accountId: String, values: JSONObject): Pair<Boolean, String> {
+        val allowedBooleanKeys = setOf(
+            "travel_auto_enabled", "travel_auto_claim_letter", "travel_auto_claim_settle", "travel_auto_claim_pass",
+            "travel_auto_start_trip", "travel_auto_buy_food", "travel_auto_buy_allow_gold",
+            "travel_auto_buy_allow_coupon", "travel_auto_buy_allow_diamond", "travel_auto_guard_swap",
+            "travel_auto_take_toy", "travel_auto_prefer_owned_diamond_food", "travel_auto_invite", "travel_auto_wait_friend",
+        )
+        val allowedStringKeys = setOf("travel_auto_strategy", "travel_auto_join_mode", "travel_auto_unlock_card_id")
+        val allowedIntKeys = setOf("travel_auto_join_max_minutes")
+        val allowedArrayKeys = setOf("travel_auto_invite_account_uids", "travel_auto_invite_friend_uids")
+        val sanitized = JSONObject()
+        for (key in values.keys()) {
+            require(key in allowedBooleanKeys || key in allowedStringKeys || key in allowedIntKeys || key in allowedArrayKeys) {
+                "川蜀插件设置含非白名单键: $key"
+            }
+            when (key) {
+                in allowedBooleanKeys -> {
+                    require(values.opt(key) is Boolean) { "$key 必须是布尔值" }
+                    sanitized.put(key, if (key == "travel_auto_buy_allow_coupon" || key == "travel_auto_buy_allow_diamond") false else values.getBoolean(key))
+                }
+                "travel_auto_strategy" -> {
+                    val value = values.optString(key)
+                    require(value in setOf("smart", "speed", "idle")) { "旅行策略值无效" }
+                    sanitized.put(key, value)
+                }
+                "travel_auto_join_mode" -> {
+                    val value = values.optString(key)
+                    require(value in setOf("off", "faster", "selected")) { "同游策略值无效" }
+                    sanitized.put(key, value)
+                }
+                "travel_auto_join_max_minutes" -> {
+                    val value = values.optInt(key, 30)
+                    require(value in 1..60) { "同游最长时间应为 1–60 分钟" }
+                    sanitized.put(key, value)
+                }
+                "travel_auto_unlock_card_id" -> {
+                    val id = values.optString(key).trim()
+                    require(id.isEmpty() || id.matches(Regex("^[1-9]\\d{0,9}$"))) { "明信片 ID 只能是十进制数字或空值" }
+                    sanitized.put(key, id)
+                }
+                in allowedArrayKeys -> {
+                    val rows = values.optJSONArray(key) ?: JSONArray()
+                    require(rows.length() <= 100) { "$key 最多可设置 100 个 UID" }
+                    val checked = JSONArray()
+                    val seen = mutableSetOf<String>()
+                    for (index in 0 until rows.length()) {
+                        require(rows.opt(index) is String) { "$key 项必须是旅行 UID 字符串" }
+                        val uid = rows.optString(index).trim()
+                        require(uid.matches(Regex("^[1-9]\\d{4,19}$"))) { "$key 只接受旅行 UID 十进制数字" }
+                        if (seen.add(uid)) checked.put(uid)
+                    }
+                    sanitized.put(key, checked)
+                }
+            }
+        }
+        // 未显式带上的币种权限由服务端保留；显式写入时点券/钻石强制 false。
+        val payload = JSONObject().put("automation", sanitized)
+        return try {
+            val response = executeJson("POST", "/api/settings/save", body = payload, accountIdOverride = accountId)
+            val actual = response.optJSONObject("data")?.optJSONObject("automation")
+            if (actual == null || sanitized.keys().asSequence().any { actual.opt(it)?.toString() != sanitized.opt(it)?.toString() }) {
+                false to "服务端返回的插件配置有变化，请重新读取后核对。"
+            } else {
+                true to if (response.optBoolean("stopped")) "已保存，账号启动后生效。" else "已保存宠物游历策略。"
+            }
+        } catch (e: ApiException) {
+            if (e.httpCode == 202) false to e.message else throw e
+        }
+    }
+
     suspend fun saveAccountSettings(accountId: String, model: AccountSettingsModel, baseline: AccountSettingsModel): Pair<Boolean, String> {
         val farmMin = model.farmMinSec.coerceAtLeast(1)
         val farmMax = model.farmMaxSec.coerceAtLeast(farmMin)
@@ -745,6 +834,8 @@ class FarmApiClient {
         intervals.put("friendMax", friendMax)
 
         val automation = runCatching { JSONObject(model.rawAutomationJson) }.getOrDefault(JSONObject())
+        // 通用自动化页只维护自身字段；川蜀策略由插件专用局部保存接口维护，避免旧草稿覆盖插件新值。
+        automation.keys().asSequence().filter { it.startsWith("travel_auto_") }.toList().forEach(automation::remove)
         automation.put("fertilizer", model.fertilizerMode)
         automation.put("fertilizer_smart_seconds", model.fertilizerSmartSeconds.coerceIn(30, 3600))
         automation.put("fertilizer_land_types", JSONArray().apply {
@@ -762,7 +853,7 @@ class FarmApiClient {
         automation.put("ranch_grass_threshold_percent", model.ranchGrassThresholdPercent.coerceIn(1, 100))
         automation.put("ranch_check_minutes", model.ranchCheckMinutes.coerceIn(1, 60))
         for ((k, v) in model.automationBooleans) {
-            automation.put(k, v)
+            if (!k.startsWith("travel_auto_")) automation.put(k, v)
         }
         fun putCanStageChange(key: String, before: String?, after: String?) {
             if (after == null || before == after) automation.remove(key) else automation.put(key, after)
@@ -1033,6 +1124,79 @@ class FarmApiClient {
         }
         val json = executeJson("GET", path, accountIdOverride = accountId)
         return FeatureJsonParsers.parseActivityDirectory(json.optJSONObject("data") ?: JSONObject())
+    }
+
+    // 川蜀纪行只开放已确认的只读与安全操作。没有邀请接受/拒绝或付费/钻石解锁方法。
+    suspend fun fetchTravel(accountId: String): JSONObject = travelGet(accountId, "")
+    suspend fun fetchTravelMap(accountId: String): JSONObject = travelGet(accountId, "/map")
+    suspend fun fetchTravelDiaries(accountId: String): JSONObject {
+        val json = executeJson("GET", "/api/activity-center/travel/diaries", accountIdOverride = accountId)
+        // GET /diaries returns a top-level JSON array, stored in _array by executeJson.
+        return JSONObject().put("diaries", json.optJSONArray("data")
+            ?: json.optJSONArray("_array")
+            ?: json.optJSONObject("data")?.optJSONArray("diaries")
+            ?: JSONArray())
+    }
+    suspend fun fetchTravelPass(accountId: String): JSONObject = travelGet(accountId, "/pass")
+    suspend fun fetchTravelCardHolders(accountId: String, cardId: String): JSONObject =
+        travelGet(accountId, "/card/holders?cardId=${encodeQuery(cardId)}")
+
+    private suspend fun travelGet(accountId: String, suffix: String): JSONObject {
+        val json = executeJson("GET", "/api/activity-center/travel$suffix", accountIdOverride = accountId)
+        return json.optJSONObject("data") ?: JSONObject()
+    }
+
+    suspend fun operateTravel(accountId: String, action: String, body: JSONObject = JSONObject()): JSONObject {
+        val path = when (action) {
+            "pass/claim", "initial/claim", "letter/claim", "settle/claim", "dog/withdraw" -> action
+            "place" -> {
+                require(body.optString("foodId").isNotBlank() && body.optString("dogId").isNotBlank()) {
+                    "出发必须选择食物和旅行犬"
+                }
+                action
+            }
+            "invite/send" -> {
+                require(body.optString("uid").matches(Regex("[0-9]+"))) { "好友 uid 应为十进制数字字符串" }
+                action
+            }
+            "dog/deploy" -> action
+            "card/unlock" -> action
+            "food/buy" -> action
+            else -> throw IllegalArgumentException("未开放的旅行操作")
+        }
+        val json = executeJson(
+            "POST", "/api/activity-center/travel/$path", body = body, accountIdOverride = accountId,
+        )
+        return json.optJSONObject("data") ?: JSONObject()
+    }
+
+    suspend fun redeemGiftCode(accountId: String, code: String): GiftCodeRedeemResult {
+        val json = executeJson(
+            method = "POST",
+            path = "/api/plugins/gift-code/redeem",
+            body = JSONObject().put("code", code),
+            accountIdOverride = accountId,
+            client = giftCodeHttpClient,
+        )
+        val data = json.optJSONObject("data") ?: throw ApiException("服务端未返回口令兑换结果")
+        val status = data.optStringClean("status")
+        val returnedCode = data.optStringClean("code")
+        if (returnedCode != code || status !in setOf("confirmed", "unconfirmed")) {
+            throw ApiException("服务端返回的口令兑换结果无效")
+        }
+        val mail = data.optJSONObject("mail")
+        val mailTitle = mail?.optStringClean("title").orEmpty()
+        val mailId = mail?.optStringClean("id").orEmpty()
+        if (status == "confirmed" && (mailId.isBlank() || mailTitle.isBlank())) {
+            throw ApiException("兑换邮件证据缺失，请核对游戏邮箱")
+        }
+        return GiftCodeRedeemResult(
+            status = status,
+            code = returnedCode,
+            message = data.optStringClean("message"),
+            mailTitle = mailTitle,
+            mailId = mailId,
+        )
     }
 
     suspend fun fetchMuge(accountId: String): MugeState {

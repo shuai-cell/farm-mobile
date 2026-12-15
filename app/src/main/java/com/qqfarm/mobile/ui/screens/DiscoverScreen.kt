@@ -107,7 +107,11 @@ fun DiscoverScreen(
                     apiClient = apiClient,
                     onMessage = onMessage,
                 )
-                3 -> PluginCenterScreen(session = session)
+                3 -> PluginCenterScreen(
+                    session = session,
+                    apiClient = apiClient,
+                    onMessage = onMessage,
+                )
             }
         }
     }
