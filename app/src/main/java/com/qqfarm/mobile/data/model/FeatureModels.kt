@@ -755,8 +755,19 @@ data class QixiState(
     val stages: List<SeasonalSimpleStage> = emptyList(),
 )
 
+data class QingMeiIngredient(
+    val uid: String = "",
+    val name: String = "",
+    val count: Long = 0L,
+    val image: String = "",
+    val mutantTypeNames: List<String> = emptyList(),
+)
+
 data class QingMeiState(
-    val title: String = "青酿换万金",
+    val title: String = "琼酿换万金",
+    val ingredientName: String = "酿造原料",
+    val currencyName: String = "活动奖励",
+    val ingredients: List<QingMeiIngredient> = emptyList(),
     val balance: String = "--",
     val dailySeedClaimed: Boolean = false,
     val started: Boolean = false,

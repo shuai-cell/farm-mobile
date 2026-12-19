@@ -51,7 +51,15 @@ import com.qqfarm.mobile.ui.components.AppleGroupedCard
 import com.qqfarm.mobile.ui.components.AppleScrollablePills
 import com.qqfarm.mobile.ui.state.SessionUiState
 import com.qqfarm.mobile.ui.theme.LocalAppleColors
+import androidx.compose.material.icons.rounded.LocalBar
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.alpha
+import com.qqfarm.mobile.data.network.QingMeiSettings
+import com.qqfarm.mobile.data.network.QingMeiSwitch
+import com.qqfarm.mobile.ui.components.AppleSwitchRow
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class MobilePlugin(
@@ -71,6 +79,14 @@ private data class GiftCodeHistoryItem(
 )
 
 private val MOBILE_PLUGINS = listOf(
+    MobilePlugin(
+        id = "qingmei",
+        category = "农场玩法",
+        name = "琼酿换万金",
+        description = "北京时间 2026-12-18 14:00:00 至 2026-12-25 23:59:59",
+        capabilities = listOf("每日领种", "点券礼包", "自动酿造"),
+        icon = Icons.Rounded.LocalBar,
+    ),
     MobilePlugin(
         id = "gift-code",
         category = "福利工具",
@@ -116,6 +132,34 @@ fun PluginCenterScreen(
     val accountLabel = session.currentAccount?.name?.takeIf { it.isNotBlank() } ?: "未选择账号"
     val accountId = session.config.currentAccountId
     val accountRunning = session.status?.connected == true
+
+    var qingMeiOpen by rememberSaveable { mutableStateOf(false) }
+    var offset by remember(session.config.serverUrl, accountId) { mutableStateOf(0L) }
+    var clock by remember { mutableStateOf(System.currentTimeMillis() / 1000L) }
+    val now = clock + offset
+    val active = QingMeiSwitch.BREW.active(now)
+    LaunchedEffect(offset) {
+        while (true) {
+            val millis = System.currentTimeMillis()
+            clock = millis / 1000L
+            val current = clock + offset
+            if (!QingMeiSwitch.BREW.active(current)) qingMeiOpen = false
+            val next = when {
+                current < QingMeiSwitch.START_SEC -> QingMeiSwitch.START_SEC
+                QingMeiSwitch.CLAIM.active(current) -> QingMeiSwitch.CLAIM.endSec + 1
+                QingMeiSwitch.BREW.active(current) -> QingMeiSwitch.BREW.endSec + 1
+                else -> break
+            }
+            delay(((next - offset) * 1000L - millis).coerceIn(1L, 60_000L))
+        }
+    }
+    if (qingMeiOpen && active) {
+        key(session.config.activeProfileId, session.config.serverUrl, accountId) {
+            QingMeiPluginScreen(accountId, accountLabel, apiClient, now, offset,
+                onOffset = { offset = it }, onBack = { qingMeiOpen = false })
+        }
+        return
+    }
 
     if (travelPluginOpen) {
         TravelAutomationPluginScreen(
@@ -179,9 +223,11 @@ fun PluginCenterScreen(
             )
         }
         items(plugins, key = { it.name }) { plugin ->
+            val enabled = plugin.id != "qingmei" || active
             AppleGroupedCard(
-                modifier = Modifier.clickable {
+                modifier = Modifier.alpha(if (enabled) 1f else 0.55f).clickable(enabled = enabled) {
                     when (plugin.id) {
+                        "qingmei" -> qingMeiOpen = true
                         "gift-code" -> redeemPageOpen = true
                         "chuanshu-travel" -> travelPluginOpen = true
                     }
@@ -215,13 +261,103 @@ fun PluginCenterScreen(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = "打开${plugin.name}", tint = apple.secondaryText)
+                    if (enabled) {
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "打开${plugin.name}", tint = apple.secondaryText)
+                    } else {
+                        Text(if (now < QingMeiSwitch.START_SEC) "未开始" else "已结束", color = apple.secondaryText)
+                    }
                 }
             }
         }
         if (plugins.isEmpty()) {
             item {
                 Text("该分类暂无插件", modifier = Modifier.fillMaxWidth().padding(24.dp), color = apple.secondaryText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QingMeiPluginScreen(
+    accountId: String,
+    accountLabel: String,
+    apiClient: FarmApiClient,
+    now: Long,
+    offset: Long,
+    onOffset: (Long) -> Unit,
+    onBack: () -> Unit,
+) {
+    val apple = LocalAppleColors.current
+    val scope = rememberCoroutineScope()
+    var settings by remember { mutableStateOf<QingMeiSettings?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf("") }
+
+    fun request(change: Pair<QingMeiSwitch, Boolean>? = null) {
+        if (busy || accountId.isBlank()) return
+        if (change != null && (settings == null || !change.first.active(System.currentTimeMillis() / 1000L + offset))) return
+        busy = true
+        feedback = if (change == null) "正在读取配置…" else "正在保存…"
+        scope.launch {
+            try {
+                val result = apiClient.qingMeiSettings(accountId, change)
+                settings = result
+                if (result.serverTime > 0) onOffset(result.serverTime - System.currentTimeMillis() / 1000L)
+                feedback = when {
+                    change == null -> "切换后立即保存到当前账号。"
+                    result.values[change.first] != change.second -> "修改未生效，已显示服务端配置。"
+                    result.stopped -> "已保存，账号启动后生效。"
+                    else -> "已保存。"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                settings = null
+                feedback = if (e is ApiException && e.httpCode == 202) "配置已保存，运行中的账号尚未确认，请刷新核对。"
+                else "${e.message ?: "请求失败"} 请刷新核对。"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    LaunchedEffect(accountId) { request() }
+    BackHandler { if (!busy) onBack() }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, enabled = !busy) {
+                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "返回插件中心")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("琼酿换万金", style = MaterialTheme.typography.titleLarge, color = apple.primaryText)
+                    Text(accountLabel, style = MaterialTheme.typography.bodySmall, color = apple.secondaryText)
+                }
+                Button(onClick = { request() }, enabled = !busy && accountId.isNotBlank()) { Text("刷新") }
+            }
+            Text(if (accountId.isBlank()) "请先选择账号。" else feedback, color = apple.secondaryText)
+        }
+        val current = settings ?: return@LazyColumn
+        item {
+            AppleGroupedCard(contentPadding = PaddingValues(vertical = 8.dp)) {
+                @Composable
+                fun option(switch: QingMeiSwitch, title: String, subtitle: String) {
+                    AppleSwitchRow(
+                        icon = if (switch == QingMeiSwitch.BREW) Icons.Rounded.LocalBar else Icons.Rounded.CardGiftcard,
+                        iconTint = apple.green, title = title, subtitle = subtitle,
+                        checked = current.values.getValue(switch), enabled = !busy,
+                        onCheckedChange = { request(switch to it) },
+                    )
+                }
+                if (QingMeiSwitch.CLAIM.active(now)) {
+                    option(QingMeiSwitch.CLAIM, "每日自动领取黑布林种子", "签到至北京时间 2026-12-24 23:59:59")
+                    option(QingMeiSwitch.BUY, "每日自动购买种子礼包", "签到期内每日最多 1 份，消耗 60 点券，不使用钻石。")
+                }
+                option(QingMeiSwitch.BREW, "自动酿造并分享结算", "投入所有未锁定的黑布林或续酿，满 3 轮后分享，按 1.5 倍结算。")
             }
         }
     }

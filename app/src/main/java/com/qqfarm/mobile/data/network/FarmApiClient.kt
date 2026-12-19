@@ -100,6 +100,22 @@ private class MutationRequestBody(private val body: RequestBody) : RequestBody()
     override fun isOneShot() = true
 }
 
+internal enum class QingMeiSwitch(val field: String, val endSec: Long) {
+    CLAIM("qingmei_auto_claim_seed", 1798127999L),
+    BUY("qingmei_auto_buy_coupon_seed", 1798127999L),
+    BREW("qingmei_auto_brew", 1798214399L);
+
+    fun active(nowSec: Long) = nowSec in START_SEC..endSec
+
+    companion object { const val START_SEC = 1797573600L }
+}
+
+internal data class QingMeiSettings(
+    val values: Map<QingMeiSwitch, Boolean>,
+    val serverTime: Long,
+    val stopped: Boolean,
+)
+
 class FarmApiClient {
 
     private data class Session(val baseUrl: String = "", val token: String = "", val accountId: String = "")
@@ -743,6 +759,22 @@ class FarmApiClient {
         return JsonParsers.parseAccountSettings(json.optJSONObject("data") ?: JSONObject())
     }
 
+    internal suspend fun qingMeiSettings(accountId: String, change: Pair<QingMeiSwitch, Boolean>? = null): QingMeiSettings {
+        require(accountId.isNotBlank()) { "请先选择账号" }
+        val response = if (change == null) {
+            executeJson("GET", "/api/settings", accountIdOverride = accountId)
+        } else {
+            val patch = JSONObject().put(change.first.field, change.second)
+            executeJson("POST", "/api/settings/save", body = JSONObject().put("automation", patch), accountIdOverride = accountId)
+        }
+        val data = response.optJSONObject("data")
+        val automation = data?.optJSONObject("automation")
+        val values = QingMeiSwitch.entries.associateWith {
+            automation?.opt(it.field) as? Boolean ?: throw ApiException("服务端未返回完整的琼酿配置，请更新后端后刷新。")
+        }
+        return QingMeiSettings(values, data?.optLong("serverTime") ?: 0L, response.optBoolean("stopped"))
+    }
+
     suspend fun fetchTravelPluginConfig(accountId: String): Pair<AccountSettingsModel, Long> {
         val data = executeJson("GET", "/api/settings", accountIdOverride = accountId).getJSONObject("data")
         require(data.optJSONObject("automation")?.has("travel_auto_strategy") == true) { "服务端未返回宠物游历策略，请检查服务端版本" }
@@ -834,8 +866,9 @@ class FarmApiClient {
         intervals.put("friendMax", friendMax)
 
         val automation = runCatching { JSONObject(model.rawAutomationJson) }.getOrDefault(JSONObject())
-        // 通用自动化页只维护自身字段；川蜀策略由插件专用局部保存接口维护，避免旧草稿覆盖插件新值。
-        automation.keys().asSequence().filter { it.startsWith("travel_auto_") }.toList().forEach(automation::remove)
+        // 插件独立局部保存，避免通用设置的旧草稿覆盖插件新值。
+        fun isPluginKey(key: String) = key.startsWith("travel_auto_") || key.startsWith("qingmei_auto_")
+        automation.keys().asSequence().filter(::isPluginKey).toList().forEach(automation::remove)
         automation.put("fertilizer", model.fertilizerMode)
         automation.put("fertilizer_smart_seconds", model.fertilizerSmartSeconds.coerceIn(30, 3600))
         automation.put("fertilizer_land_types", JSONArray().apply {
@@ -853,7 +886,7 @@ class FarmApiClient {
         automation.put("ranch_grass_threshold_percent", model.ranchGrassThresholdPercent.coerceIn(1, 100))
         automation.put("ranch_check_minutes", model.ranchCheckMinutes.coerceIn(1, 60))
         for ((k, v) in model.automationBooleans) {
-            if (!k.startsWith("travel_auto_")) automation.put(k, v)
+            if (!isPluginKey(k)) automation.put(k, v)
         }
         fun putCanStageChange(key: String, before: String?, after: String?) {
             if (after == null || before == after) automation.remove(key) else automation.put(key, after)

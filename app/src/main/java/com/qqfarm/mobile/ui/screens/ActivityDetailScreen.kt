@@ -3543,8 +3543,28 @@ private fun QingMeiDetailContent(
             AppleGroupedCard(contentPadding = PaddingValues(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("可用青梅：${current.balance}", style = MaterialTheme.typography.titleMedium, color = apple.emerald)
+                        Text("可用${current.ingredientName}：${current.balance}", style = MaterialTheme.typography.titleMedium, color = apple.emerald)
                         Text("轮次 ${current.currentRound}/${current.maxRounds}", style = MaterialTheme.typography.labelLarge, color = apple.secondaryText)
+                    }
+                    current.ingredients.forEach { ingredient ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append(ingredient.name.ifBlank { current.ingredientName })
+                                    if (ingredient.mutantTypeNames.isNotEmpty()) {
+                                        append(" · ")
+                                        append(ingredient.mutantTypeNames.joinToString("+"))
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = apple.primaryText,
+                            )
+                            Text("×${ingredient.count}", style = MaterialTheme.typography.bodyMedium, color = apple.secondaryText)
+                        }
                     }
                     Button(
                         onClick = { op("daily-seed/claim") },
@@ -3552,7 +3572,7 @@ private fun QingMeiDetailContent(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (current.dailySeedClaimed) "今日青梅种子已领取" else "领取今日青梅种子")
+                        Text(if (current.dailySeedClaimed) "今日${current.ingredientName}种子已领取" else "领取今日${current.ingredientName}种子")
                     }
                 }
             }
@@ -3560,7 +3580,7 @@ private fun QingMeiDetailContent(
             AppleGroupedCard(contentPadding = PaddingValues(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (current.started) "当前酿造估值：${current.currentQuoteGold} 金币" else "尚未开启本轮酿造",
+                        text = if (current.started) "当前酿造估值：${current.currentQuoteGold} ${current.currencyName}" else "尚未开启本轮酿造",
                         style = MaterialTheme.typography.titleSmall,
                         color = apple.orange,
                     )
@@ -3575,7 +3595,7 @@ private fun QingMeiDetailContent(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("投入青梅开始酿造")
+                            Text("投入${current.ingredientName}开始酿造")
                         }
                     } else {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3606,13 +3626,13 @@ private fun QingMeiDetailContent(
         val count = brewAmount.toLongOrNull()
         AppleAlertDialog(
             onDismissRequest = { brewTarget = null },
-            title = { Text("投入青梅") },
+            title = { Text("投入${target.ingredientName}") },
             text = {
                 OutlinedTextField(
                     value = brewAmount,
                     onValueChange = { brewAmount = it },
                     label = { Text("数量") },
-                    supportingText = { Text("本组可投入 ${target.firstIngredientCount} 个") },
+                    supportingText = { Text("本组可投入 ${target.firstIngredientCount} 个${target.ingredientName}") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                 )

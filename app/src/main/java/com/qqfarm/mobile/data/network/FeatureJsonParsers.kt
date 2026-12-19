@@ -66,6 +66,7 @@ import com.qqfarm.mobile.data.model.PushChannelEntry
 import com.qqfarm.mobile.data.model.findPushChannelSpec
 import com.qqfarm.mobile.data.model.normalizeDingTalkEndpoint
 import com.qqfarm.mobile.data.model.QingMeiState
+import com.qqfarm.mobile.data.model.QingMeiIngredient
 import com.qqfarm.mobile.data.model.QixiState
 import com.qqfarm.mobile.data.model.RanchBagItem
 import com.qqfarm.mobile.data.model.RanchBookAnimal
@@ -1381,12 +1382,33 @@ object FeatureJsonParsers {
         val dailySeed = obj.optJSONObject("dailySeed")
         val ingArr = obj.optJSONArray("ingredients")
         val firstIng = ingArr?.optJSONObject(0)
+        val ingredients = buildList {
+            for (i in 0 until (ingArr?.length() ?: 0)) {
+                val ingredient = ingArr?.optJSONObject(i) ?: continue
+                add(
+                    QingMeiIngredient(
+                        uid = ingredient.optStringClean("uid"),
+                        name = ingredient.optStringClean("name", "酿造原料"),
+                        count = ingredient.optLongFlex("count"),
+                        image = ingredient.optStringClean("image"),
+                        mutantTypeNames = parseStringList(ingredient.optJSONArray("mutantTypeNames"))
+                            .ifEmpty { parseStringList(ingredient.optJSONArray("mutantTypes")) },
+                    )
+                )
+            }
+        }
         val totals = obj.optJSONArray("quoteTotals")
         val latestGold = if (totals != null && totals.length() > 0) {
             totals.optString(totals.length() - 1)
         } else obj.optStringClean("baseGold", "0")
         return QingMeiState(
-            title = obj.optStringClean("name", "青酿换万金"),
+            title = obj.optStringClean("name", "琼酿换万金"),
+            ingredientName = obj.optJSONObject("ingredient")?.optStringClean("name", "酿造原料") ?: "酿造原料",
+            currencyName = obj.optStringClean("currencyName")
+                .ifBlank { obj.optJSONObject("currency")?.optStringClean("name").orEmpty() }
+                .ifBlank { obj.optJSONObject("rewardCurrency")?.optStringClean("name").orEmpty() }
+                .ifBlank { "活动奖励" },
+            ingredients = ingredients,
             balance = obj.optStringClean("balance", "--").ifBlank { "--" },
             dailySeedClaimed = dailySeed?.optBoolFlex("claimed") ?: false,
             started = obj.optBoolFlex("started"),
