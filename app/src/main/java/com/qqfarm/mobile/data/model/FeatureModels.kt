@@ -763,7 +763,11 @@ data class QingMeiIngredient(
     val mutantTypeNames: List<String> = emptyList(),
 )
 
+data class BrewLogEntry(val at: Long, val automatic: Boolean, val message: String)
+data class BrewHistory(val totalFruit: String, val totalGold: String, val entries: List<BrewLogEntry>)
+
 data class QingMeiState(
+    val brewHistory: BrewHistory? = null,
     val title: String = "琼酿换万金",
     val ingredientName: String = "酿造原料",
     val currencyName: String = "活动奖励",

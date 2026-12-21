@@ -25,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.qqfarm.mobile.data.model.ActivityDirectoryItem
-import com.qqfarm.mobile.data.network.ApiException
 import com.qqfarm.mobile.data.network.FarmApiClient
 import com.qqfarm.mobile.ui.components.AppleGroupedCard
 import com.qqfarm.mobile.ui.components.AppleSubPageHeader
@@ -58,39 +57,55 @@ fun TravelActivityScreen(
     var foodMenu by remember { mutableStateOf(false) }
     var dogMenu by remember { mutableStateOf(false) }
 
-    fun refresh() {
+    fun update(action: String? = null, body: JSONObject = JSONObject()) {
+        if (loading) return
+        loading = true
+        error = ""
         scope.launch {
-            loading = true
-            error = ""
             try {
+                if (action != null) {
+                    try {
+                        val result = apiClient.operateTravel(accountId, action, body)
+                        val feedback = when (action) {
+                            "card/rewards/claim" -> if (result.optBoolean("skipped")) "暂无可领取档位" else jsonRows(result.optJSONArray("rewards")).joinToString("、") {
+                                "${it.optString("name", it.optString("id"))} ×${it.optString("count")}"
+                            }.ifBlank { "已提交领奖，请核对档位" }
+                            "card/request" -> "已发送索要，等待好友处理"
+                            "card/claim" -> if (result.optBoolean("confirmed")) "已入册" else "领取已提交，请核对卡册"
+                            else -> "操作已完成"
+                        }
+                        onMessage(feedback)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.message ?: "操作失败"
+                        onMessage(error)
+                    }
+                }
+                // 同意索要即使报错也可能改变持卡量。只重读，不重发写请求。
                 activity = apiClient.fetchTravel(accountId)
-                // Auxiliary endpoints must not hide the primary travel view when they fail.
-                pass = try { apiClient.fetchTravelPass(accountId) } catch (_: Exception) { null }
-                diaries = try { apiClient.fetchTravelDiaries(accountId) } catch (_: Exception) { null }
-                map = try { apiClient.fetchTravelMap(accountId) } catch (_: Exception) { null }
+                if (action?.startsWith("card/") != true) {
+                    suspend fun optional(load: suspend () -> JSONObject) = try { load() }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { null }
+                    pass = optional { apiClient.fetchTravelPass(accountId) }
+                    diaries = optional { apiClient.fetchTravelDiaries(accountId) }
+                    map = optional { apiClient.fetchTravelMap(accountId) }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                error = e.message ?: "读取旅行信息失败"
+                activity = null
+                error = listOf(error, "刷新失败，请重新读取后核对状态：${e.message.orEmpty()}").filter { it.isNotBlank() }.joinToString("\n")
             } finally { loading = false }
         }
     }
+    fun refresh() = update()
+    fun operate(action: String, body: JSONObject = JSONObject()) = update(action, body)
     LaunchedEffect(accountId) { refresh() }
 
-    fun operate(action: String, body: JSONObject = JSONObject()) {
-        scope.launch {
-            loading = true
-            error = ""
-            try {
-                apiClient.operateTravel(accountId, action, body)
-                onMessage("操作已完成")
-                refresh()
-            } catch (e: Exception) {
-                error = e.message ?: "操作失败"
-            } finally { loading = false }
-        }
-    }
-
     Column(Modifier.fillMaxSize()) {
-        AppleSubPageHeader(title = item.name.ifBlank { "川蜀纪行" }, subtitle = "个人旅行 · 成长基金", onBack = onBack,
+        AppleSubPageHeader(title = item.name.ifBlank { "川蜀纪行" }, subtitle = "个人旅行 · 明信片 · 成长基金", onBack = onBack,
             trailing = { OutlinedButton(onClick = ::refresh, enabled = !loading) { Text("刷新") } })
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
@@ -160,6 +175,9 @@ fun TravelActivityScreen(
                     }
                 }
             }
+            item(key = "cards-$accountId") {
+                activity?.let { TravelCardBook(it, accountId, apiClient, loading, ::operate) }
+            }
             item {
                 AppleGroupedCard {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -210,6 +228,172 @@ fun TravelActivityScreen(
                 }
             }
         }
+    }
+}
+
+private data class CardDecision(val title: String, val action: String, val body: JSONObject)
+
+@Composable
+private fun TravelCardBook(
+    data: JSONObject,
+    accountId: String,
+    apiClient: FarmApiClient,
+    loading: Boolean,
+    operate: (String, JSONObject) -> Unit,
+) {
+    val book = data.optJSONObject("collection")
+    val cards = jsonRows(book?.optJSONArray("cards"))
+    val quota = data.optJSONObject("cardQuota")
+    val canUse = data.optBoolean("active") && !loading && data.optBoolean("cardBookAvailable")
+    val canGive = canUse && (quota?.optInt("giveLeft") ?: 0) > 0
+    val canAsk = canUse && (quota?.optInt("askLeft") ?: 0) > 0 && data.optJSONObject("cardCapabilities")?.optBoolean("askCard") == true
+    val chips = if (data.optBoolean("bagAvailable")) data.optJSONObject("cardChip")?.optInt("count") else null
+    val friends = jsonRows(data.optJSONObject("invites")?.optJSONArray("sent")).associate { it.optString("uid") to it.optString("nickname") }
+    fun friend(uid: String) = friends[uid].orEmpty().ifBlank { "好友" } + " ($uid)"
+    var selectedId by remember(accountId) { mutableStateOf("") }
+    val selected = cards.find { it.optString("id") == selectedId } ?: cards.firstOrNull { !it.optBoolean("owned") } ?: cards.firstOrNull()
+    var decision by remember(data, selectedId) { mutableStateOf<CardDecision?>(null) }
+    var menu by remember(data) { mutableStateOf(false) }
+    var mode by remember(data, selectedId) { mutableStateOf("") }
+    val cardId = selected?.optString("id").orEmpty()
+    var choices by remember(data, mode, cardId) { mutableStateOf<List<JSONObject>?>(null) }
+    var lookupError by remember(data, mode, cardId) { mutableStateOf("") }
+    LaunchedEffect(data, mode, cardId) {
+        if (mode.isEmpty()) return@LaunchedEffect
+        try {
+            val reply = apiClient.fetchTravelCardHolders(accountId, cardId)
+            choices = jsonRows(reply.optJSONArray(if (mode == "gift") "recipients" else "holders"))
+                .filter { it.optString("uid").isNotBlank() && (mode == "gift" || it.optInt("count") > 0) }
+                .sortedBy { if (mode == "gift") it.optInt("count") else -it.optInt("count") }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lookupError = e.message ?: "读取好友持卡失败"
+        }
+    }
+
+    AppleGroupedCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("明信片卡册", style = MaterialTheme.typography.titleMedium)
+            if (book == null || cards.isEmpty() || !data.optBoolean("cardBookAvailable")) {
+                Text("卡册暂不可用，请刷新后再试", color = MaterialTheme.colorScheme.error)
+                return@Column
+            }
+            Text("已收录 ${book.optInt("owned")} / ${book.optInt("total")} 种 · 碎片 ${chips ?: "—"}")
+            Text(if (quota == null) "今日次数暂不可用" else "今日可赠送 ${quota.optInt("giveLeft")} 次 · 可索要 ${quota.optInt("askLeft")} 次")
+            val rewards = jsonRows(book.optJSONArray("rewards"))
+            val claimable = rewards.count { it.optString("state") == "claimable" }
+            rewards.forEach { reward ->
+                val item = reward.optJSONObject("item")
+                val state = when (reward.optString("state")) {
+                    "claimed" -> "已领取"
+                    "claimable" -> "可领取"
+                    "locked" -> "未达成"
+                    else -> "待刷新"
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${reward.optInt("target")} 种 · ${item?.optString("name").orEmpty()} ×${item?.optString("count").orEmpty()}", Modifier.weight(1f))
+                    Text(state, color = if (state == "可领取") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (rewards.isEmpty()) Text("暂无搜集奖励信息")
+            if (claimable > 0) Button({ operate("card/rewards/claim", JSONObject()) }, enabled = canUse) { Text("领取全部 $claimable 档奖励") }
+            val unread = cards.filter { it.optBoolean("isNew") }.map { it.optString("id") }
+            if (unread.isNotEmpty()) OutlinedButton({ operate("card/clear-new", JSONObject().put("cardIds", JSONArray(unread))) }, enabled = canUse) { Text("标记 ${unread.size} 张新卡为已读") }
+
+            val inbox = data.optJSONObject("cardInbox")
+            val gifts = jsonRows(inbox?.optJSONArray("gifts"))
+            val requests = jsonRows(inbox?.optJSONArray("requests"))
+            Text("收件箱 · 赠卡 ${gifts.size} · 索要 ${requests.size}", style = MaterialTheme.typography.titleSmall)
+            if (inbox?.optBoolean("available") != true) Text("收件箱读取不完整，请刷新核对")
+            else if (gifts.isEmpty() && requests.isEmpty()) Text("暂无待处理消息")
+            fun entryLabel(entry: JSONObject, verb: String): String {
+                val sender = entry.optString("senderName").ifBlank { friend(entry.optString("senderUid")) }
+                val id = entry.optString("cardId")
+                return "$sender $verb「${cards.find { it.optString("id") == id }?.optString("name") ?: id}」"
+            }
+            gifts.forEach { gift ->
+                Text(entryLabel(gift, "赠送了"))
+                val submitted = gift.optBoolean("claimSubmitted")
+                OutlinedButton({ operate("card/claim", JSONObject().put("giftId", gift.optString("giftId"))) }, enabled = canUse && !submitted) {
+                    Text(if (submitted) "已提交，等待确认" else "领取赠卡")
+                }
+            }
+            requests.forEach { request ->
+                val count = cards.find { it.optString("id") == request.optString("cardId") }?.optInt("count") ?: 0
+                val label = entryLabel(request, "想要")
+                val blocked = request.optBoolean("acceptBlocked")
+                Text("$label · 现有 $count 张")
+                if (blocked) Text("已尝试同意，请核对库存，不再重复提交", color = MaterialTheme.colorScheme.error)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (accept in listOf(false, true)) {
+                        val verb = if (accept) "同意赠送" else "拒绝"
+                        OutlinedButton({
+                            decision = CardDecision("$label，确认$verb？", "card/respond", JSONObject().put("giftId", request.optString("giftId")).put("accept", accept))
+                        }, enabled = canUse && (!accept || (canGive && count > 1 && !blocked))) { Text(verb) }
+                    }
+                }
+            }
+            Text("兑换与好友互赠", style = MaterialTheme.typography.titleSmall)
+            Text("赠送时保留最后一张。索要后需等待好友处理。", style = MaterialTheme.typography.bodySmall)
+            if (selected != null) {
+                val name = selected.optString("name")
+                val count = selected.optInt("count")
+                val cost = selected.optInt("cost")
+                androidx.compose.foundation.layout.Box {
+                    OutlinedButton({ menu = true }, enabled = !loading) { Text("选择卡片 · $name ×$count ▾") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        cards.forEach { row ->
+                            val note = if (row.optBoolean("owned")) "持有 ${row.optInt("count")} 张" else "未收录"
+                            DropdownMenuItem(text = { Text("${row.optString("name")} · $note") }, onClick = {
+                                selectedId = row.optString("id")
+                                menu = false
+                            })
+                        }
+                    }
+                }
+                if (!selected.optBoolean("owned") && selected.optBoolean("canExchange") && cost > 0) {
+                    Button({ decision = CardDecision("消耗 $cost 枚碎片兑换「$name」？", "card/unlock", JSONObject().put("cardId", cardId)) }, enabled = canUse && (chips ?: 0) >= cost) {
+                        Text(if (chips != null && chips < cost) "还差 ${cost - chips} 枚碎片" else "用 $cost 枚碎片兑换")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({ mode = "gift" }, enabled = canGive && count > 1) { Text("赠送好友") }
+                    OutlinedButton({ mode = "request" }, enabled = canAsk && count == 0) { Text("向好友索要") }
+                }
+                if (mode.isNotBlank()) {
+                    val verb = if (mode == "gift") "赠送" else "索要"
+                    val rows = choices
+                    when {
+                        lookupError.isNotBlank() -> Text(lookupError, color = MaterialTheme.colorScheme.error)
+                        rows == null -> Text("正在查询好友持卡…")
+                        rows.isEmpty() -> Text("暂无可${verb}的好友")
+                        else -> androidx.compose.foundation.layout.Box {
+                            var expanded by remember(rows) { mutableStateOf(true) }
+                            OutlinedButton({ expanded = true }) { Text("选择$verb 对象 · ${rows.size} 人") }
+                            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                                rows.forEach { row ->
+                                    val uid = row.optString("uid")
+                                    DropdownMenuItem(text = { Text("${friend(uid)} · 持有 ${row.optInt("count")} 张") }, onClick = {
+                                        expanded = false
+                                        decision = CardDecision("确认向${friend(uid)}$verb「$name」？", "card/$mode", JSONObject().put("cardId", cardId).put("targetUid", uid))
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    OutlinedButton({ mode = "" }) { Text("收起好友列表") }
+                }
+            }
+        }
+    }
+    decision?.let { pending ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { decision = null },
+            title = { Text(pending.title) },
+            confirmButton = { Button({ decision = null; operate(pending.action, pending.body) }, enabled = canUse) { Text("确认") } },
+            dismissButton = { OutlinedButton({ decision = null }) { Text("取消") } },
+        )
     }
 }
 

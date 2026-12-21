@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.qqfarm.mobile.data.network.ApiException
 import com.qqfarm.mobile.data.network.FarmApiClient
@@ -293,19 +294,23 @@ private fun QingMeiPluginScreen(
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
 
-    fun request(change: Pair<QingMeiSwitch, Boolean>? = null) {
+    var fruitInput by remember { mutableStateOf("") }
+    fun request(change: Pair<QingMeiSwitch, Boolean>? = null, minFruit: Int? = null) {
+        if (minFruit != null && (settings == null || !QingMeiSwitch.BREW.active(System.currentTimeMillis() / 1000L + offset))) return
         if (busy || accountId.isBlank()) return
         if (change != null && (settings == null || !change.first.active(System.currentTimeMillis() / 1000L + offset))) return
         busy = true
-        feedback = if (change == null) "正在读取配置…" else "正在保存…"
+        feedback = if (change == null && minFruit == null) "正在读取配置…" else "正在保存…"
         scope.launch {
             try {
-                val result = apiClient.qingMeiSettings(accountId, change)
+                val result = apiClient.qingMeiSettings(accountId, change, minFruit)
+                if (change == null) fruitInput = result.minFruit.toString()
                 settings = result
                 if (result.serverTime > 0) onOffset(result.serverTime - System.currentTimeMillis() / 1000L)
                 feedback = when {
-                    change == null -> "切换后立即保存到当前账号。"
-                    result.values[change.first] != change.second -> "修改未生效，已显示服务端配置。"
+                    minFruit != null && result.minFruit != minFruit -> "门槛未生效，已显示服务端配置。"
+                    change == null && minFruit == null -> "开关立即保存，数量修改后请保存门槛。"
+                    change != null && result.values[change.first] != change.second -> "修改未生效，已显示服务端配置。"
                     result.stopped -> "已保存，账号启动后生效。"
                     else -> "已保存。"
                 }
@@ -357,7 +362,20 @@ private fun QingMeiPluginScreen(
                     option(QingMeiSwitch.CLAIM, "每日自动领取黑布林种子", "签到至北京时间 2026-12-24 23:59:59")
                     option(QingMeiSwitch.BUY, "每日自动购买种子礼包", "签到期内每日最多 1 份，消耗 60 点券，不使用钻石。")
                 }
-                option(QingMeiSwitch.BREW, "自动酿造并分享结算", "投入所有未锁定的黑布林或续酿，满 3 轮后分享，按 1.5 倍结算。")
+                option(QingMeiSwitch.BREW, "自动酿造并分享结算", "未锁定黑布林达到 ${current.minFruit} 个时全部投入。已有批次继续酿造，满 3 轮后分享，按 1.5 倍结算。")
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val amount = fruitInput.toIntOrNull()?.takeIf { it > 0 }
+                OutlinedTextField(
+                    value = fruitInput, onValueChange = { if (it.all(Char::isDigit)) fruitInput = it },
+                    label = { Text("自动开酿数量（个，默认 300）") },
+                    modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                    isError = amount == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                Button(onClick = { amount?.let { request(minFruit = it) } },
+                    enabled = !busy && amount != null && amount != current.minFruit) { Text("保存门槛") }
             }
         }
     }

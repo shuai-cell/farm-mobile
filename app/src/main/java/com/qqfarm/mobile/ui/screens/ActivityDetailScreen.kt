@@ -3619,6 +3619,28 @@ private fun QingMeiDetailContent(
                     }
                 }
             }
+            AppleGroupedCard(contentPadding = PaddingValues(16.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("酿造日志", style = MaterialTheme.typography.titleMedium)
+                    val history = current.brewHistory
+                    if (history == null) Text("酿造日志暂不可用")
+                    else if (history.entries.isEmpty()) Text("暂无酿造记录")
+                    else {
+                        var expanded by remember(accountId) { mutableStateOf(false) }
+                        Text("累计投入 ${history.totalFruit} 个黑布林 · 获得 ${history.totalGold} 金豆", color = apple.emerald)
+                        history.entries.take(if (expanded) 100 else 5).forEach { row ->
+                            Text("${formatTimestamp(row.at)} · ${if (row.automatic) "自动" else "手动"}",
+                                style = MaterialTheme.typography.labelMedium, color = apple.secondaryText)
+                            Text(row.message, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (history.entries.size > 5) {
+                            OutlinedButton(onClick = { expanded = !expanded }) {
+                                Text(if (expanded) "收起" else "查看最近 ${history.entries.size} 条")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

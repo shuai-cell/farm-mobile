@@ -65,6 +65,8 @@ import com.qqfarm.mobile.data.model.OfflineReminderConfig
 import com.qqfarm.mobile.data.model.PushChannelEntry
 import com.qqfarm.mobile.data.model.findPushChannelSpec
 import com.qqfarm.mobile.data.model.normalizeDingTalkEndpoint
+import com.qqfarm.mobile.data.model.BrewHistory
+import com.qqfarm.mobile.data.model.BrewLogEntry
 import com.qqfarm.mobile.data.model.QingMeiState
 import com.qqfarm.mobile.data.model.QingMeiIngredient
 import com.qqfarm.mobile.data.model.QixiState
@@ -1402,6 +1404,14 @@ object FeatureJsonParsers {
             totals.optString(totals.length() - 1)
         } else obj.optStringClean("baseGold", "0")
         return QingMeiState(
+            brewHistory = obj.optJSONObject("brewHistory")?.let { log ->
+                val entries = log.optJSONArray("entries") ?: return@let null
+                BrewHistory(log.optStringClean("totalFruit"), log.optStringClean("totalGold"),
+                    (0 until entries.length()).mapNotNull { index ->
+                        val row = entries.optJSONObject(index) ?: return@mapNotNull null
+                        BrewLogEntry(row.optLongFlex("at"), row.optBoolFlex("automatic"), row.optStringClean("message"))
+                    })
+            },
             title = obj.optStringClean("name", "琼酿换万金"),
             ingredientName = obj.optJSONObject("ingredient")?.optStringClean("name", "酿造原料") ?: "酿造原料",
             currencyName = obj.optStringClean("currencyName")

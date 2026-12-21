@@ -60,6 +60,7 @@ private val TRAVEL_PLUGIN_DEFAULTS = mapOf(
     "travel_auto_claim_letter" to true,
     "travel_auto_claim_settle" to true,
     "travel_auto_claim_pass" to true,
+    "travel_auto_claim_card_rewards" to false,
     "travel_auto_start_trip" to true,
     "travel_auto_buy_food" to true,
     "travel_auto_buy_allow_gold" to true,
@@ -387,6 +388,7 @@ fun TravelAutomationPluginScreen(
                         Triple("travel_auto_claim_letter", "自动领回信", "领取旅行犬寄回的信件"),
                         Triple("travel_auto_claim_settle", "自动领游历结算", "归家后领取结算与游历经验"),
                         Triple("travel_auto_claim_pass", "自动领成长基金", "领取已达成的免费档位"),
+                        Triple("travel_auto_claim_card_rewards", "自动领卡册搜集奖励", "合并领取已达成的档位，不消耗碎片"),
                     )
                     rows.forEachIndexed { index, (key, title, subtitle) ->
                         if (index > 0) AppleHairlineDivider()

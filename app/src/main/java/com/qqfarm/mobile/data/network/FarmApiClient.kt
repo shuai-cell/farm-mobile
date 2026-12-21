@@ -111,6 +111,7 @@ internal enum class QingMeiSwitch(val field: String, val endSec: Long) {
 }
 
 internal data class QingMeiSettings(
+    val minFruit: Int,
     val values: Map<QingMeiSwitch, Boolean>,
     val serverTime: Long,
     val stopped: Boolean,
@@ -759,12 +760,14 @@ class FarmApiClient {
         return JsonParsers.parseAccountSettings(json.optJSONObject("data") ?: JSONObject())
     }
 
-    internal suspend fun qingMeiSettings(accountId: String, change: Pair<QingMeiSwitch, Boolean>? = null): QingMeiSettings {
+    internal suspend fun qingMeiSettings(accountId: String, change: Pair<QingMeiSwitch, Boolean>? = null, minFruit: Int? = null): QingMeiSettings {
         require(accountId.isNotBlank()) { "请先选择账号" }
-        val response = if (change == null) {
+        val response = if (change == null && minFruit == null) {
             executeJson("GET", "/api/settings", accountIdOverride = accountId)
         } else {
-            val patch = JSONObject().put(change.first.field, change.second)
+            val patch = JSONObject()
+            change?.let { patch.put(it.first.field, it.second) }
+            minFruit?.let { require(it > 0); patch.put("qingmei_auto_brew_min_fruit", it) }
             executeJson("POST", "/api/settings/save", body = JSONObject().put("automation", patch), accountIdOverride = accountId)
         }
         val data = response.optJSONObject("data")
@@ -772,7 +775,9 @@ class FarmApiClient {
         val values = QingMeiSwitch.entries.associateWith {
             automation?.opt(it.field) as? Boolean ?: throw ApiException("服务端未返回完整的琼酿配置，请更新后端后刷新。")
         }
-        return QingMeiSettings(values, data?.optLong("serverTime") ?: 0L, response.optBoolean("stopped"))
+        val threshold = automation?.optInt("qingmei_auto_brew_min_fruit")?.takeIf { it > 0 }
+            ?: throw ApiException("服务端未返回酿造门槛，请更新后端后刷新。")
+        return QingMeiSettings(threshold, values, data?.optLong("serverTime") ?: 0L, response.optBoolean("stopped"))
     }
 
     suspend fun fetchTravelPluginConfig(accountId: String): Pair<AccountSettingsModel, Long> {
@@ -784,7 +789,7 @@ class FarmApiClient {
     /** 川蜀插件只更新白名单键；避免通用设置保存回写其他 automation 配置。 */
     suspend fun saveTravelAutomationSettings(accountId: String, values: JSONObject): Pair<Boolean, String> {
         val allowedBooleanKeys = setOf(
-            "travel_auto_enabled", "travel_auto_claim_letter", "travel_auto_claim_settle", "travel_auto_claim_pass",
+            "travel_auto_enabled", "travel_auto_claim_letter", "travel_auto_claim_settle", "travel_auto_claim_pass", "travel_auto_claim_card_rewards",
             "travel_auto_start_trip", "travel_auto_buy_food", "travel_auto_buy_allow_gold",
             "travel_auto_buy_allow_coupon", "travel_auto_buy_allow_diamond", "travel_auto_guard_swap",
             "travel_auto_take_toy", "travel_auto_prefer_owned_diamond_food", "travel_auto_invite", "travel_auto_wait_friend",
@@ -1193,7 +1198,8 @@ class FarmApiClient {
                 action
             }
             "dog/deploy" -> action
-            "card/unlock" -> action
+            "card/unlock", "card/gift", "card/request", "card/respond", "card/claim",
+            "card/rewards/claim", "card/clear-new" -> action
             "food/buy" -> action
             else -> throw IllegalArgumentException("未开放的旅行操作")
         }
